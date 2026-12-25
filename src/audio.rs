@@ -17,8 +17,9 @@ pub(super) const BANDS: usize = 48;
 pub(super) const MIN_FREQ: f32 = 40.0;
 pub(super) const MAX_FREQ: f32 = 16000.0;
 const NOISE_FLOOR: f32 = 0.0012;
-const DB_FLOOR: f32 = -58.0;
-const DB_CEIL: f32 = -8.0;
+/// Global dB range represented by a raw snapshot value (before visual expansion).
+pub(super) const DB_FLOOR: f32 = -58.0;
+pub(super) const DB_CEIL: f32 = -8.0;
 
 struct Analysis {
     bands: Vec<f32>,

@@ -231,6 +231,8 @@ struct WidgetTheme {
     sensitivity: i32,
     smoothing: i32,
     falloff: i32,
+    amplitude_contrast: i32,
+    dynamic_range: i32,
     band: WaveBand,
     silence: SilenceMode,
 }
@@ -273,6 +275,8 @@ impl Default for WidgetTheme {
             sensitivity: 100,
             smoothing: 45,
             falloff: 50,
+            amplitude_contrast: 50,
+            dynamic_range: 8,
             band: WaveBand::Full,
             silence: SilenceMode::Baseline,
         }
@@ -610,6 +614,8 @@ enum WavePrim {
 struct WaveRuntime {
     last: std::time::Instant,
     values: Vec<f32>,
+    baseline: Vec<f32>,
+    was_silent: bool,
 }
 thread_local! {
     static WAVE_RUNTIME: RefCell<std::collections::HashMap<u64, WaveRuntime>> =
@@ -656,23 +662,40 @@ fn wave_spectrum(c: &Clock, key: u64) -> Vec<f32> {
     let th = &c.theme;
     let raw = audio::snapshot();
     let silent = audio::is_silent();
+    let bands = audio::BANDS;
     let sensitivity = th.sensitivity.clamp(40, 250) as f32 / 100.0;
-    let target: Vec<f32> = (0..audio::BANDS)
-        .map(|i| {
+    let db_span = audio::DB_CEIL - audio::DB_FLOOR;
+    let range = th.dynamic_range.clamp(2, 24) as f32;
+    let contrast = th.amplitude_contrast.clamp(0, 100) as f32 / 100.0;
+    // Contrast expands distance from the midpoint; sensitivity scales that
+    // expansion without becoming an unbounded gain. Both stay in 0..1.
+    let gain = (0.55 + contrast * 1.45) * (0.55 + 0.45 * sensitivity).clamp(0.5, 1.8);
+    let gamma = 1.0 + contrast * 0.5;
+    let mut db = vec![audio::DB_FLOOR; bands];
+    if !silent {
+        for (i, slot) in db.iter_mut().enumerate() {
             let w = band_weight(th.band, audio::band_center(i));
-            let v = (raw.get(i).copied().unwrap_or(0.0) * w).clamp(0.0, 1.0);
-            (1.0 - (1.0 - v).powf(sensitivity)).clamp(0.0, 1.0)
-        })
-        .collect();
+            let base = (raw.get(i).copied().unwrap_or(0.0) * w).clamp(0.0, 1.0);
+            if base >= 0.035 {
+                // Invert the analyser's dB->normalised mapping to get the
+                // actual floating-point band level in dB.
+                *slot = audio::DB_FLOOR + base.powf(1.0 / 0.85) * db_span;
+            }
+        }
+    }
     let now = std::time::Instant::now();
     let mut out = WAVE_RUNTIME.with(|cell| {
         let mut map = cell.borrow_mut();
         let e = map.entry(key).or_insert_with(|| WaveRuntime {
             last: now,
-            values: target.clone(),
+            values: vec![0.0; bands],
+            baseline: vec![f32::NAN; bands],
+            was_silent: true,
         });
-        if e.values.len() != target.len() {
-            e.values = target.clone();
+        if e.values.len() != bands {
+            e.values = vec![0.0; bands];
+            e.baseline = vec![f32::NAN; bands];
+            e.was_silent = true;
         }
         let dt = (now - e.last).as_secs_f32().clamp(0.002, 0.08);
         e.last = now;
@@ -681,7 +704,31 @@ fn wave_spectrum(c: &Clock, key: u64) -> Vec<f32> {
         let release_ms = 60.0 + (100 - th.falloff.clamp(0, 100)) as f32 * 2.4 + sm * 20.0;
         let ka = 1.0 - (-dt * 1000.0 / attack_ms.max(1.0)).exp();
         let kr = 1.0 - (-dt * 1000.0 / release_ms.max(1.0)).exp();
-        for i in 0..target.len() {
+        if silent {
+            e.was_silent = true;
+            for v in &mut e.values {
+                *v *= 1.0 - kr;
+            }
+            return e.values.clone();
+        }
+        let onset = e.was_silent || e.baseline.iter().any(|b| !b.is_finite());
+        if onset {
+            e.baseline.copy_from_slice(&db);
+        }
+        let mut target = vec![0.0f32; bands];
+        for i in 0..bands {
+            // Slow local baseline centres this band inside the active dB window.
+            let local = (0.5 + (db[i] - e.baseline[i]) / range).clamp(0.0, 1.0);
+            let v = (0.5 + (local - 0.5) * gain).clamp(0.0, 1.0);
+            target[i] = v.powf(gamma);
+            // Soft-ish hard gate: spectra this close to the global floor are
+            // treated as noise/silence rather than stretched into fake detail.
+            if db[i] <= audio::DB_FLOOR + 1.5 {
+                target[i] = 0.0;
+            }
+        }
+        e.was_silent = false;
+        for i in 0..bands {
             let t = target[i];
             let cur = e.values[i];
             e.values[i] = if t > cur {
@@ -689,6 +736,12 @@ fn wave_spectrum(c: &Clock, key: u64) -> Vec<f32> {
             } else {
                 cur + (t - cur) * kr
             };
+        }
+        // The local baseline follows the envelope much more slowly (about 3 s)
+        // than the fast attack/release path, so local peaks/valleys stay visible.
+        let k_slow = 1.0 - (-dt / 3.2).exp();
+        for i in 0..bands {
+            e.baseline[i] += (db[i] - e.baseline[i]) * k_slow;
         }
         e.values.clone()
     });
@@ -709,6 +762,7 @@ fn wave_spectrum(c: &Clock, key: u64) -> Vec<f32> {
     }
     out
 }
+
 fn wave_primitives(
     th: &WidgetTheme,
     bands: &[f32],
@@ -1012,6 +1066,8 @@ impl Clock {
         t.sensitivity = t.sensitivity.clamp(40, 250);
         t.smoothing = t.smoothing.clamp(0, 100);
         t.falloff = t.falloff.clamp(0, 100);
+        t.amplitude_contrast = t.amplitude_contrast.clamp(0, 100);
+        t.dynamic_range = t.dynamic_range.clamp(2, 24);
         if t.font.trim().is_empty() {
             t.font = WidgetTheme::default().font;
         }
@@ -1833,6 +1889,8 @@ const WS_ANGLE: u8 = 10;
 const WS_SENSITIVITY: u8 = 11;
 const WS_SMOOTHING: u8 = 12;
 const WS_FALLOFF: u8 = 13;
+const WS_CONTRAST: u8 = 14;
+const WS_DYNAMIC_RANGE: u8 = 15;
 const SLIDER_LABEL_W: i32 = 168;
 const SLIDER_VALUE_W: i32 = 76;
 fn wave_slider_info(k: u8) -> (&'static str, &'static str, i32, i32) {
@@ -1851,6 +1909,8 @@ fn wave_slider_info(k: u8) -> (&'static str, &'static str, i32, i32) {
         WS_SENSITIVITY => ("灵敏度", "%", 40, 250),
         WS_SMOOTHING => ("平滑程度", "%", 0, 100),
         WS_FALLOFF => ("回落速度", "%", 0, 100),
+        WS_CONTRAST => ("振幅对比度", "%", 0, 100),
+        WS_DYNAMIC_RANGE => ("动态范围", "dB", 2, 24),
         _ => ("", "", 0, 1),
     }
 }
@@ -1870,6 +1930,8 @@ fn wave_slider_get(th: &WidgetTheme, k: u8) -> i32 {
         WS_SENSITIVITY => th.sensitivity,
         WS_SMOOTHING => th.smoothing,
         WS_FALLOFF => th.falloff,
+        WS_CONTRAST => th.amplitude_contrast,
+        WS_DYNAMIC_RANGE => th.dynamic_range,
         _ => 0,
     }
 }
@@ -1891,6 +1953,8 @@ fn set_wave_slider(th: &mut WidgetTheme, k: u8, frac: f32) {
         WS_SENSITIVITY => th.sensitivity = v,
         WS_SMOOTHING => th.smoothing = v,
         WS_FALLOFF => th.falloff = v,
+        WS_CONTRAST => th.amplitude_contrast = v,
+        WS_DYNAMIC_RANGE => th.dynamic_range = v,
         _ => {}
     }
 }
@@ -2027,14 +2091,16 @@ fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, widt
             add_wave_slider(v, th, WS_SENSITIVITY, 346, width);
             add_wave_slider(v, th, WS_SMOOTHING, 376, width);
             add_wave_slider(v, th, WS_FALLOFF, 406, width);
-            v.push(display(0, 438, width, 22, "频段范围"));
+            add_wave_slider(v, th, WS_CONTRAST, 436, width);
+            add_wave_slider(v, th, WS_DYNAMIC_RANGE, 466, width);
+            v.push(display(0, 498, width, 22, "频段范围"));
             let bands = [WaveBand::Full, WaveBand::Low, WaveBand::Mid, WaveBand::High];
             let bw = (width - 3 * 6) / 4;
             for (i, band) in bands.iter().enumerate() {
                 let mut q = ctl(
                     WidgetAction::BandPreset(i),
                     i as i32 * (bw + 6),
-                    462,
+                    522,
                     bw,
                     30,
                     wave_band_name(*band),
@@ -2042,7 +2108,7 @@ fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, widt
                 q.active = th.band == *band;
                 v.push(q);
             }
-            v.push(display(0, 498, width, 22, "静音状态"));
+            v.push(display(0, 558, width, 22, "静音状态"));
             let silences = [
                 SilenceMode::Baseline,
                 SilenceMode::Hidden,
@@ -2053,7 +2119,7 @@ fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, widt
                 let mut q = ctl(
                     WidgetAction::SilencePreset(i),
                     i as i32 * (sw + 6),
-                    522,
+                    582,
                     sw,
                     30,
                     silence_name(*mode),
@@ -2061,13 +2127,6 @@ fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, widt
                 q.active = th.silence == *mode;
                 v.push(q);
             }
-            v.push(display(
-                0,
-                558,
-                width,
-                34,
-                "灵敏度改变能量响应；平滑程度减少抖动，回落速度越高回落越快。呼吸效果仅用于静音装饰。",
-            ));
         }
     }
     v.push(ctl(
