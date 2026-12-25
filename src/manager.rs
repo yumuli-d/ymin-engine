@@ -122,8 +122,8 @@ unsafe fn theme_area(h: HWND) -> Option<ThemeArea> {
     let cell = (right - left + gap) / 5;
     let count = PRESETS.len() + custom_count();
     let rows = ((count + 4) / 5) as i32;
-    // Show two rows at minimum, grow to three rows, and only scroll past that.
-    let view_rows = rows.clamp(2, 3);
+    // Keep the theme grid at two rows; additional themes scroll within it.
+    let view_rows = 2;
     let view = (view_rows - 1) * px(THEME_ROW) + px(THEME_CARD);
     let bottom = top + view;
     let content = (rows - 1) * px(THEME_ROW) + px(THEME_CARD);
@@ -579,7 +579,7 @@ unsafe fn layout(h: HWND) {
     }
     let left = px(CONTENT_LEFT);
     let width = r.right - left - px(24);
-    // The theme grid grows from two to three rows; push the rest of the page down with it.
+    // Keep controls below the visible theme grid at every DPI.
     let base_theme_bottom = px(THEME_BOTTOM);
     let theme_extra = theme_area(h).map_or(0, |area| (area.bottom - base_theme_bottom).max(0));
     let place = |id: usize, x, y, w: i32, height: i32| {
@@ -599,7 +599,14 @@ unsafe fn layout(h: HWND) {
         place(*id, r.right - px((i as i32 + 1) * 46), 0, px(46), px(38));
     }
     for (i, id) in NAV.iter().enumerate() {
-        place(*id, px(12), px(NAV_Y[i]), px(SIDEBAR - 24), px(40));
+        let nested = i >= 4;
+        place(
+            *id,
+            px(if nested { 30 } else { 12 }),
+            px(NAV_Y[i]),
+            px(if nested { SIDEBAR - 42 } else { SIDEBAR - 24 }),
+            px(if nested { 32 } else { 40 }),
+        );
     }
     place(
         LIST as usize,
@@ -1614,17 +1621,32 @@ unsafe fn draw_button(d: &DRAWITEMSTRUCT, dpi: u32) {
     };
     rounded_fill(dc, inner, surface, px(2 * CONTROL));
     if let Some(i) = nav {
-        label(
-            dc,
-            RECT { right: px(44), ..r },
-            [
-                "\u{e71d}", "\u{e790}", "\u{e713}", "\u{e80a}", "\u{e713}", "\u{e790}",
-            ][i],
-            px(HEADING),
-            ink,
-            true,
-        );
-        label(dc, row(44, 0, 4, 0), NAMES[i], px(BODY), ink, false);
+        if selected {
+            rounded_fill(
+                dc,
+                RECT {
+                    left: r.left + px(3),
+                    top: r.top + px(9),
+                    right: r.left + px(6),
+                    bottom: r.bottom - px(9),
+                },
+                p.accent,
+                px(3),
+            );
+        }
+        if i >= 4 {
+            label(dc, row(20, 0, 4, 0), NAMES[i], px(SMALL), ink, false);
+        } else {
+            label(
+                dc,
+                RECT { right: px(44), ..r },
+                ["\u{e71d}", "\u{e790}", "\u{e713}", "\u{e80a}"][i],
+                px(HEADING),
+                ink,
+                true,
+            );
+            label(dc, row(44, 0, 4, 0), NAMES[i], px(BODY), ink, false);
+        }
     } else if id == CONFIG {
         label(dc, r, "更改配置目录", px(BODY), p.accent, true);
     } else if id == FILL || id == EDGE {
@@ -2219,7 +2241,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     top: px(14),
                     bottom: px(48),
                 },
-                PAGE_TITLES[page],
+                if page == 3 {
+                    widgets::page_heading().0
+                } else {
+                    PAGE_TITLES[page]
+                },
                 px(TITLE),
                 p.text,
                 false,
@@ -2264,14 +2290,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     top: px(49),
                     bottom: px(73),
                 },
-                [
-                    help.as_str(),
-                    "选择材质并实时调整桌面上的 Dock",
-                    "管理界面主题、启动方式和桌面行为",
-                    "管理桌面上的小组件与外观",
-                    "调整 Dock 图标的悬停放大、抬升和名称提示",
-                    "选择 Dock 的停靠位置并设置边缘与吸附",
-                ][page],
+                if page == 3 {
+                    widgets::page_heading().1
+                } else {
+                    [
+                        help.as_str(),
+                        "选择材质并实时调整桌面上的 Dock",
+                        "管理界面主题、启动方式和桌面行为",
+                        "管理桌面上的小组件与外观",
+                        "调整 Dock 图标的悬停放大、抬升和名称提示",
+                        "选择 Dock 的停靠位置并设置边缘与吸附",
+                    ][page]
+                },
                 px(SMALL),
                 p.muted,
                 false,
@@ -2296,16 +2326,30 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         );
                     }
                     if count == 0 {
+                        let center = (px(112) + r.bottom - px(100)) / 2;
                         label(
                             dc,
                             RECT {
                                 left,
                                 right,
-                                top: px(112),
-                                bottom: r.bottom - px(100),
+                                top: center - px(34),
+                                bottom: center,
                             },
-                            "暂无应用",
-                            px(BODY),
+                            "还没有应用",
+                            px(HEADING),
+                            p.text,
+                            true,
+                        );
+                        label(
+                            dc,
+                            RECT {
+                                left,
+                                right,
+                                top: center + px(4),
+                                bottom: center + px(30),
+                            },
+                            "点击右上角添加，或将快捷方式拖入下方区域",
+                            px(SMALL),
                             p.muted,
                             true,
                         );

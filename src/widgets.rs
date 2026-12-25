@@ -55,6 +55,8 @@ enum WaveStyle {
     Dual,
     /// A radial spectrum around a ring.
     Ring,
+    /// Spectrum bands arranged from top to bottom and growing horizontally.
+    Vertical,
 }
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -112,14 +114,6 @@ fn wave_palette_colors(palette: WavePalette) -> (u32, u32) {
         WavePalette::Custom => (theme::c(0x7B86FF), theme::c(0xB07CFF)),
     }
 }
-fn clock_layout_name(layout: ClockLayout) -> &'static str {
-    match layout {
-        ClockLayout::Minimal => "极简透明",
-        ClockLayout::Classic => "经典上下",
-        ClockLayout::Horizontal => "横向布局",
-        ClockLayout::Card => "卡片布局",
-    }
-}
 fn wave_style_name(style: WaveStyle) -> &'static str {
     match style {
         WaveStyle::Mirror => "镜像频谱",
@@ -128,6 +122,7 @@ fn wave_style_name(style: WaveStyle) -> &'static str {
         WaveStyle::Curve => "流动曲线",
         WaveStyle::Dual => "双层波形",
         WaveStyle::Ring => "环形频谱",
+        WaveStyle::Vertical => "竖版频谱",
     }
 }
 fn wave_palette_name(palette: WavePalette) -> &'static str {
@@ -164,13 +159,14 @@ fn silence_name(mode: SilenceMode) -> &'static str {
         SilenceMode::Breath => "轻微呼吸",
     }
 }
-const WAVE_STYLES: [WaveStyle; 6] = [
+const WAVE_STYLES: [WaveStyle; 7] = [
     WaveStyle::Mirror,
     WaveStyle::Bars,
     WaveStyle::Dots,
     WaveStyle::Curve,
     WaveStyle::Dual,
     WaveStyle::Ring,
+    WaveStyle::Vertical,
 ];
 const WAVE_PALETTES: [WavePalette; 14] = [
     WavePalette::FogPurple,
@@ -775,6 +771,25 @@ fn wave_primitives(
     let max_amp = (th.max_amplitude.clamp(20, 100) as f32 / 100.0).max(0.1);
     let mid = y0 + h * 0.5;
     match th.wave {
+        WaveStyle::Vertical => {
+            let thickness = th.bar_width.clamp(2, 24) as f32;
+            let gap = th.bar_gap.clamp(0, 24) as f32;
+            let count = (((h + gap) / (thickness + gap)).floor() as usize).max(1);
+            let values = resample(bands, count);
+            let step = h / count as f32;
+            let bar_height = thickness.min((step - gap).max(1.0));
+            for (index, value) in values.iter().enumerate() {
+                let length = (w * 0.92 * max_amp * value.clamp(0.0, 1.0)).max(1.0);
+                out.push(WavePrim::Bar {
+                    x: x0 + (w - length) * 0.5,
+                    y: y0 + step * (index as f32 + 0.5) - bar_height * 0.5,
+                    w: length,
+                    h: bar_height,
+                    r: (th.bar_radius.clamp(0, 12) as f32).min(bar_height * 0.5),
+                    alpha: 1.0,
+                });
+            }
+        }
         WaveStyle::Mirror | WaveStyle::Bars => {
             let bw = th.bar_width.clamp(2, 24) as f32;
             let gap = th.bar_gap.clamp(0, 24) as f32;
@@ -1081,44 +1096,18 @@ impl Clock {
     }
     fn time_text(&self) -> String {
         let now = unsafe { GetLocalTime() };
-        let hour: u16 = if self.twelve {
-            let h = now.wHour % 12;
-            if h == 0 { 12 } else { h }
-        } else {
-            now.wHour
-        };
-        let head = if self.twelve {
-            hour.to_string()
-        } else {
-            format!("{hour:02}")
-        };
-        let mut text = if self.seconds {
-            format!("{}:{:02}:{:02}", head, now.wMinute, now.wSecond)
-        } else {
-            format!("{}:{:02}", head, now.wMinute)
-        };
-        if self.twelve {
-            text.push_str(if now.wHour < 12 { " AM" } else { " PM" });
-        }
-        text
+        let hour = now.wHour;
+        format!("{hour:02}:{:02}", now.wMinute)
     }
     fn date_text(&self) -> String {
         let now = unsafe { GetLocalTime() };
-        let mut text = String::new();
-        if self.date {
-            text.push_str(&format!(
-                "{:04}-{:02}-{:02}",
-                now.wYear, now.wMonth, now.wDay
-            ));
-        }
-        if self.weekday {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str("星期");
-            text.push_str(["日", "一", "二", "三", "四", "五", "六"][now.wDayOfWeek as usize]);
-        }
-        text
+        format!(
+            "{:04}-{:02}-{:02} 星期{}",
+            now.wYear,
+            now.wMonth,
+            now.wDay,
+            ["日", "一", "二", "三", "四", "五", "六"][now.wDayOfWeek as usize]
+        )
     }
     unsafe fn draw(
         &self,
@@ -1144,199 +1133,54 @@ impl Clock {
         let dc = &r.context;
         let factory = &r.write_factory;
         let th = &self.theme;
-        let rect = |left, top, right, bottom| D2D_RECT_F {
-            left,
-            top,
-            right,
-            bottom,
-        };
+        let text = clock_text_color(th.text);
+        let brush = dc.CreateSolidColorBrush(&theme::brush_color(text, 1.0), None)?;
         let time = self.time_text();
         let date = self.date_text();
-        let has_date = !date.is_empty();
-        let text_brush = dc.CreateSolidColorBrush(&theme::brush_color(th.text, 1.0), None)?;
-        let accent_brush = dc.CreateSolidColorBrush(&theme::brush_color(th.accent, 1.0), None)?;
-        let opacity = th.opacity.clamp(0, 100) as f32 / 100.0;
-        let bg_brush = dc.CreateSolidColorBrush(&theme::brush_color(th.bg, opacity), None)?;
-        let border_brush = dc.CreateSolidColorBrush(&theme::brush_color(th.accent, 0.38), None)?;
-        let align = th.align;
-        let pad = th.padding.clamp(0, 48) as f32;
-        let avail_w = (w - 2.0 * pad).max(10.0);
-        // Editing chrome lives in the top / bottom margins. Reserve that room
-        // so the content is re-fitted instead of being covered by the handles.
-        let edit_top = if editing { 32.0 } else { 0.0 };
-        let edit_bottom = if editing { 20.0 } else { 0.0 };
-        let inner_top = edit_top + pad;
-        let avail_h = (h - edit_bottom - pad - inner_top).max(10.0);
-        let base = th.size.clamp(16, 160) as f32;
-        let weight = th.weight.clamp(100, 900);
-        let date_weight = (weight - 140).max(300);
-        let font = th.font.as_str();
-
+        let top_margin = if editing { 32.0 } else { 4.0 };
+        let bottom_margin = if editing { 20.0 } else { 4.0 };
+        let area_w = (w - 16.0).max(10.0);
+        let area_h = (h - top_margin - bottom_margin).max(10.0);
+        let mut time_size = th.size.clamp(16, 160) as f32;
+        let mut date_size = (time_size * 0.40).max(10.0);
+        let time_w = text_width(factory, &th.font, &time, time_size, 600)?;
+        let date_w = text_width(factory, &th.font, &date, date_size, 400)?;
+        let scale = (area_w / time_w.max(date_w).max(1.0))
+            .min(area_h / (time_size + date_size + 6.0))
+            .min(1.0);
+        time_size *= scale;
+        date_size *= scale;
+        let gap = (time_size * 0.08).max(2.0);
+        let block_h = time_size + gap + date_size;
+        let y = top_margin + (area_h - block_h).max(0.0) * 0.5;
+        let rect = |top: f32, height: f32| D2D_RECT_F {
+            left: 8.0,
+            top,
+            right: (w - 8.0).max(8.0),
+            bottom: top + height,
+        };
         dc.BeginDraw();
         dc.Clear(Some(&D2D1_COLOR_F::default()));
-        if opacity > 0.0 {
-            let radius = th.radius.clamp(0, 80) as f32;
-            let background = D2D1_ROUNDED_RECT {
-                rect: rect(0.5, 0.5, (w - 0.5).max(0.5), (h - 0.5).max(0.5)),
-                radiusX: radius,
-                radiusY: radius,
-            };
-            dc.FillRoundedRectangle(&background, &bg_brush);
-            if th.border > 0 {
-                dc.DrawRoundedRectangle(&background, &border_brush, 1.0, None);
-            }
-        }
-        match th.layout {
-            ClockLayout::Minimal | ClockLayout::Classic | ClockLayout::Card => {
-                let mut time_size = base;
-                let mut date_size = (base * 0.42).max(10.0);
-                let divided = th.layout == ClockLayout::Classic && has_date;
-                let mut scale = 1.0_f32;
-                let time_w = text_width(factory, font, &time, time_size, weight)?;
-                if time_w > avail_w {
-                    scale = scale.min(avail_w / time_w.max(1.0));
-                }
-                let date_w = if has_date {
-                    text_width(factory, font, &date, date_size, date_weight)?
-                } else {
-                    0.0
-                };
-                if has_date && date_w > avail_w {
-                    scale = scale.min(avail_w / date_w.max(1.0));
-                }
-                time_size *= scale;
-                date_size *= scale;
-                let mut gap = (time_size * 0.06).max(2.0);
-                let divider_h = if divided { 1.5 } else { 0.0 };
-                let mut block = time_size;
-                if has_date {
-                    block += if divided {
-                        gap + divider_h + gap + date_size
-                    } else {
-                        gap + date_size
-                    };
-                }
-                if block > avail_h {
-                    let k = avail_h / block;
-                    time_size *= k;
-                    date_size *= k;
-                    gap *= k;
-                    block = avail_h;
-                }
-                let top = inner_top + (avail_h - block).max(0.0) * 0.5;
-                let format = text_format(factory, font, time_size, weight, align)?;
-                let wide: Vec<u16> = time.encode_utf16().collect();
-                dc.DrawText(
-                    &wide,
-                    &format,
-                    &rect(pad, top, w - pad, top + time_size),
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                let mut y = top + time_size + gap;
-                if divided {
-                    let divider_w = (time_size * 1.05).clamp(24.0, 96.0).min(avail_w);
-                    let left = match align {
-                        TextAlign::Left => pad,
-                        TextAlign::Center => pad + (avail_w - divider_w) * 0.5,
-                        TextAlign::Right => w - pad - divider_w,
-                    };
-                    dc.FillRectangle(
-                        &rect(left, y, left + divider_w, y + divider_h),
-                        &accent_brush,
-                    );
-                    y += divider_h + gap;
-                }
-                if has_date {
-                    let format = text_format(factory, font, date_size, date_weight, align)?;
-                    let wide: Vec<u16> = date.encode_utf16().collect();
-                    dc.DrawText(
-                        &wide,
-                        &format,
-                        &rect(pad, y, w - pad, y + date_size),
-                        &accent_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-            }
-            ClockLayout::Horizontal => {
-                let mut time_size = base;
-                let mut date_size = (base * 0.32).max(12.0);
-                let mut gap = (base * 0.45).max(12.0);
-                let time_w = text_width(factory, font, &time, time_size, weight)?;
-                let date_w = if has_date {
-                    text_width(factory, font, &date, date_size, date_weight)?
-                } else {
-                    0.0
-                };
-                let total_w = time_w + if has_date { gap + date_w } else { 0.0 };
-                let mut scale = 1.0_f32;
-                if total_w > avail_w {
-                    scale = scale.min(avail_w / total_w.max(1.0));
-                }
-                if time_size > avail_h {
-                    scale = scale.min(avail_h / time_size);
-                }
-                time_size *= scale;
-                date_size *= scale;
-                gap *= scale;
-                let time_w = time_w * scale;
-                let date_w = date_w * scale;
-                let total = time_w + if has_date { gap + date_w } else { 0.0 };
-                let start = pad
-                    + match align {
-                        TextAlign::Left => 0.0,
-                        TextAlign::Center => (avail_w - total).max(0.0) * 0.5,
-                        TextAlign::Right => (avail_w - total).max(0.0),
-                    };
-                let format = text_format(factory, font, time_size, weight, TextAlign::Left)?;
-                let wide: Vec<u16> = time.encode_utf16().collect();
-                dc.DrawText(
-                    &wide,
-                    &format,
-                    &rect(
-                        start,
-                        inner_top + (avail_h - time_size) * 0.5,
-                        start + time_w.max(1.0),
-                        inner_top + (avail_h + time_size) * 0.5,
-                    ),
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                if has_date {
-                    let format =
-                        text_format(factory, font, date_size, date_weight, TextAlign::Left)?;
-                    let wide: Vec<u16> = date.encode_utf16().collect();
-                    let x = start + time_w + gap;
-                    dc.DrawText(
-                        &wide,
-                        &format,
-                        &rect(
-                            x,
-                            inner_top + (avail_h - date_size) * 0.5,
-                            x + date_w.max(1.0),
-                            inner_top + (avail_h + date_size) * 0.5,
-                        ),
-                        &accent_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-            }
-        }
+        let time_format = text_format(factory, &th.font, time_size, 600, TextAlign::Center)?;
+        let date_format = text_format(factory, &th.font, date_size, 400, TextAlign::Center)?;
+        dc.DrawText(
+            &time.encode_utf16().collect::<Vec<_>>(),
+            &time_format,
+            &rect(y, time_size),
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        dc.DrawText(
+            &date.encode_utf16().collect::<Vec<_>>(),
+            &date_format,
+            &rect(y + time_size + gap, date_size),
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
         if editing {
-            draw_edit_chrome(
-                dc,
-                factory,
-                w,
-                h,
-                self.layout.locked,
-                &accent_brush,
-                &text_brush,
-            )?;
+            draw_edit_chrome(dc, factory, w, h, self.layout.locked, &brush, &brush)?;
         }
         dc.EndDraw(None, None)?;
         r.swap_chain.Present(1, DXGI_PRESENT(0)).ok()
@@ -1444,7 +1288,6 @@ struct WidgetManager {
     tab: usize,
     confirm_delete: bool,
     hover: Option<(i32, i32)>,
-    second: Option<u16>,
     slider_drag: Option<u8>,
 }
 thread_local! {static MANAGER:RefCell<WidgetManager>=Default::default();}
@@ -1507,11 +1350,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
     }
     DefWindowProcW(h, msg, w, l)
 }
-unsafe fn create(width: i32, height: i32) -> windows::core::Result<WidgetInstance> {
+unsafe fn create(
+    kind: WidgetKind,
+    width: i32,
+    height: i32,
+) -> windows::core::Result<WidgetInstance> {
+    let title = match kind {
+        WidgetKind::Clock => windows::core::w!("Ymin Engine · 时间日期"),
+        WidgetKind::Wave => windows::core::w!("Ymin Engine · 声浪"),
+    };
     let h = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         windows::core::w!("YminEngineClock"),
-        windows::core::w!("Ymin Engine · 时间日期"),
+        title,
         WS_POPUP,
         0,
         0,
@@ -1584,7 +1435,7 @@ impl WidgetManager {
             }
             let l = &c.layout;
             if !self.windows.contains_key(&c.id) {
-                if let Ok(window) = create(l.width, l.height) {
+                if let Ok(window) = create(c.kind, l.width, l.height) {
                     self.windows.insert(c.id, window);
                 } else {
                     manager::set_save_error();
@@ -1630,7 +1481,6 @@ impl WidgetManager {
         }
         let now = GetLocalTime();
         self.minute = Some((now.wHour, now.wMinute));
-        self.second = Some(now.wSecond);
         let any_wave = self
             .clocks
             .iter()
@@ -1648,18 +1498,8 @@ impl WidgetManager {
             matches!(c.kind, WidgetKind::Clock) && (self.windows.contains_key(&c.id) || self.page)
         };
         let now = GetLocalTime();
-        let seconds = self.clocks.iter().any(|c| active(c) && c.seconds);
         if self.clocks.iter().any(active) {
-            SetTimer(
-                Some(self.host),
-                TICK,
-                if seconds {
-                    (1000u32.saturating_sub(now.wMilliseconds as u32)).max(50)
-                } else {
-                    WidgetScheduler::delay(now)
-                },
-                None,
-            );
+            SetTimer(Some(self.host), TICK, WidgetScheduler::delay(now), None);
         }
         let wave = self
             .clocks
@@ -1704,48 +1544,19 @@ enum WidgetAction {
     Card(usize),
     CardToggle(usize),
     Tab(usize),
-    LayoutPreset(usize),
-    FontCycle,
     SizeMinus,
     SizePlus,
-    AlignCycle,
     TextColorCycle,
-    AccentColorCycle,
-    BgColorCycle,
-    OpacityMinus,
-    OpacityPlus,
-    RadiusMinus,
-    RadiusPlus,
-    PaddingMinus,
-    PaddingPlus,
-    SecondsToggle,
-    DateToggle,
-    WeekdayToggle,
-    TwelveToggle,
     WaveStylePreset(usize),
     PalettePreset(usize),
     WaveSlider(u8),
     GradientToggle,
-    ColorACycle,
-    ColorBCycle,
     EditColorA,
     EditColorB,
     GlowToggle,
     ResetWave,
     BandPreset(usize),
     SilencePreset(usize),
-    BarWidthMinus,
-    BarWidthPlus,
-    BarGapMinus,
-    BarGapPlus,
-    BarRadiusMinus,
-    BarRadiusPlus,
-    WidthMinus,
-    WidthPlus,
-    HeightMinus,
-    HeightPlus,
-    CenterH,
-    CenterV,
     ToggleEditing,
     LockToggle,
     EnableToggle,
@@ -1757,7 +1568,6 @@ enum WidgetAction {
 enum UiStyle {
     Button,
     Display,
-    Toggle,
     Card,
     Slider,
     Palette,
@@ -1796,49 +1606,6 @@ fn display(x: i32, y: i32, w: i32, h: i32, text: &str) -> UiControl {
     c.style = UiStyle::Display;
     c
 }
-const TEXT_SWATCHES: [u32; 5] = [
-    theme::c(0xE8ECF4),
-    theme::c(0xFFFFFF),
-    theme::c(0x1F2937),
-    theme::c(0x2563EB),
-    theme::c(0x0F766E),
-];
-const ACCENT_SWATCHES: [u32; 5] = [
-    theme::c(0x748CFA),
-    theme::c(0x22C1C3),
-    theme::c(0xF59E0B),
-    theme::c(0xF472B6),
-    theme::c(0xE5E7EB),
-];
-const BG_SWATCHES: [u32; 5] = [
-    theme::c(0x101218),
-    theme::c(0x1E293B),
-    theme::c(0xFFFFFF),
-    theme::c(0x7C3AED),
-    theme::c(0x0F766E),
-];
-const WAVE_SWATCHES: [u32; 7] = [
-    theme::c(0x7B86FF),
-    theme::c(0xB07CFF),
-    theme::c(0x46D8D4),
-    theme::c(0x4D9BFF),
-    theme::c(0xFFFFFF),
-    theme::c(0xFF8A65),
-    theme::c(0xF472B6),
-];
-const FONT_CHOICES: [&str; 5] = [
-    "Microsoft YaHei UI",
-    "Segoe UI",
-    "Consolas",
-    "Georgia",
-    "Bahnschrift",
-];
-fn next_swatch(current: u32, swatches: &[u32]) -> u32 {
-    match swatches.iter().position(|c| *c == current) {
-        Some(i) => swatches[(i + 1) % swatches.len()],
-        None => swatches[0],
-    }
-}
 fn widget_title(m: &WidgetManager, index: usize) -> String {
     let c = &m.clocks[index];
     let kind = match c.kind {
@@ -1851,9 +1618,23 @@ fn widget_title(m: &WidgetManager, index: usize) -> String {
         .count();
     format!("{kind} {ordinal}")
 }
+pub(super) fn page_heading() -> (&'static str, &'static str) {
+    MANAGER.with_borrow(|m| {
+        if m.picker {
+            ("添加组件", "选择组件后即可在桌面上显示")
+        } else if let Some(c) = m.clocks.iter().find(|c| Some(c.id) == m.selected) {
+            match c.kind {
+                WidgetKind::Clock => ("时间日期", "调整文字与桌面布局"),
+                WidgetKind::Wave => ("声浪", "选择样式、配色和响应效果"),
+            }
+        } else {
+            ("组件管理", "添加、显示和管理桌面组件")
+        }
+    })
+}
 fn widget_preset_name(c: &Clock) -> String {
     match c.kind {
-        WidgetKind::Clock => clock_layout_name(c.theme.layout).into(),
+        WidgetKind::Clock => "两行时间日期".into(),
         WidgetKind::Wave => format!(
             "{} · {}",
             wave_style_name(c.theme.wave),
@@ -1866,13 +1647,6 @@ fn widget_status(c: &Clock) -> &'static str {
         WidgetLifecycle::Visible => "显示中",
         WidgetLifecycle::Hidden => "已隐藏",
         WidgetLifecycle::Disabled => "已停用",
-    }
-}
-fn align_name(align: TextAlign) -> &'static str {
-    match align {
-        TextAlign::Left => "左对齐",
-        TextAlign::Center => "居中",
-        TextAlign::Right => "右对齐",
     }
 }
 const WS_BAR_WIDTH: u8 = 0;
@@ -1991,11 +1765,12 @@ fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, widt
     let th = &c.theme;
     match tab {
         0 => {
-            let cw = (width - 2 * gap) / 3;
+            let columns = 4;
+            let cw = (width - (columns - 1) * gap) / columns;
             let ch = 62;
             for (i, st) in WAVE_STYLES.iter().enumerate() {
-                let col = (i % 3) as i32;
-                let row = (i / 3) as i32;
+                let col = i as i32 % columns;
+                let row = i as i32 / columns;
                 let mut q = ctl(
                     WidgetAction::WaveStylePreset(i),
                     col * (cw + gap),
@@ -2008,9 +1783,10 @@ fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, widt
                 q.active = th.wave == *st;
                 v.push(q);
             }
-            let sy = 346 + 2 * (ch + 8) + 4;
+            let style_rows = WAVE_STYLES.len().div_ceil(columns as usize) as i32;
+            let sy = 346 + style_rows * (ch + 8) + 4;
             let keys: &[u8] = match th.wave {
-                WaveStyle::Mirror | WaveStyle::Bars | WaveStyle::Dual => {
+                WaveStyle::Mirror | WaveStyle::Bars | WaveStyle::Dual | WaveStyle::Vertical => {
                     &[WS_BAR_WIDTH, WS_BAR_GAP, WS_BAR_RADIUS, WS_MAX_AMP]
                 }
                 WaveStyle::Dots => &[WS_DOT_SIZE, WS_BAR_GAP, WS_DOT_GAP_Y, WS_MAX_AMP],
@@ -2163,374 +1939,139 @@ fn widget_controls(m: &WidgetManager, width: i32) -> Vec<UiControl> {
     if let Some(c) = m.clocks.iter().find(|c| Some(c.id) == m.selected) {
         v.push(ctl(WidgetAction::Back, 0, 88, 72, 30, "← 返回"));
         if c.kind == WidgetKind::Wave {
+            let actions = if m.confirm_delete {
+                [
+                    (WidgetAction::DeleteCancel, "取消"),
+                    (WidgetAction::DeleteConfirm, "确认删除"),
+                ]
+                .to_vec()
+            } else {
+                vec![
+                    (
+                        WidgetAction::LockToggle,
+                        if c.layout.locked { "解锁" } else { "锁定" },
+                    ),
+                    (
+                        WidgetAction::EnableToggle,
+                        if c.enabled { "停用" } else { "启用" },
+                    ),
+                    (
+                        WidgetAction::ToggleEditing,
+                        if m.editing {
+                            "退出编辑"
+                        } else {
+                            "编辑布局"
+                        },
+                    ),
+                    (WidgetAction::DeleteAsk, "删除"),
+                ]
+            };
+            let action_width =
+                (width - 88 - (actions.len() as i32 - 1) * gap) / actions.len() as i32;
+            for (index, (action, text)) in actions.into_iter().enumerate() {
+                v.push(ctl(
+                    action,
+                    88 + index as i32 * (action_width + gap),
+                    88,
+                    action_width,
+                    30,
+                    text,
+                ));
+            }
             push_wave_controls(&mut v, m, c, width, gap);
             return v;
         }
-        let tab_names = [
-            "外观",
-            match c.kind {
-                WidgetKind::Clock => "内容",
-                WidgetKind::Wave => "声浪参数",
-            },
-            "位置与尺寸",
-        ];
-        let tw = (width - 2 * gap) / 3;
-        for (i, name) in tab_names.iter().enumerate() {
-            let mut t = ctl(
-                WidgetAction::Tab(i),
-                i as i32 * (tw + gap),
-                248,
-                tw,
-                32,
-                name,
-            );
-            t.active = m.tab == i;
-            v.push(t);
-        }
-        match (c.kind, m.tab) {
-            (_, 2) => {
-                v.push(display(
-                    0,
-                    292,
-                    width,
-                    24,
-                    &format!(
-                        "位置 X {} · Y {}      大小 {} × {} DIP",
-                        c.layout.x, c.layout.y, c.layout.width, c.layout.height
-                    ),
-                ));
-                let gw = (width - gap) / 2;
-                v.push(ctl(WidgetAction::WidthMinus, 0, 326, 32, 32, "−"));
-                v.push(display(
-                    36,
-                    326,
-                    gw - 72,
-                    32,
-                    &format!("宽度 {}", c.layout.width),
-                ));
-                v.push(ctl(WidgetAction::WidthPlus, gw - 32, 326, 32, 32, "+"));
-                let hx = gw + gap;
-                v.push(ctl(WidgetAction::HeightMinus, hx, 326, 32, 32, "−"));
-                v.push(display(
-                    hx + 36,
-                    326,
-                    gw - 72,
-                    32,
-                    &format!("高度 {}", c.layout.height),
-                ));
-                v.push(ctl(
-                    WidgetAction::HeightPlus,
-                    hx + gw - 32,
-                    326,
-                    32,
-                    32,
-                    "+",
-                ));
-                v.push(ctl(WidgetAction::CenterH, 0, 366, gw, 32, "水平居中"));
-                v.push(ctl(
-                    WidgetAction::CenterV,
-                    gw + gap,
-                    366,
-                    gw,
-                    32,
-                    "垂直居中",
-                ));
-                let mut q = ctl(
+        let actions = if m.confirm_delete {
+            vec![
+                (WidgetAction::DeleteCancel, "取消"),
+                (WidgetAction::DeleteConfirm, "确认删除"),
+            ]
+        } else {
+            vec![
+                (
+                    WidgetAction::LockToggle,
+                    if c.layout.locked { "解锁" } else { "锁定" },
+                ),
+                (
+                    WidgetAction::EnableToggle,
+                    if c.enabled { "停用" } else { "启用" },
+                ),
+                (
                     WidgetAction::ToggleEditing,
-                    0,
-                    406,
-                    gw,
-                    32,
                     if m.editing {
-                        "退出布局编辑"
+                        "退出编辑"
                     } else {
                         "编辑布局"
                     },
-                );
-                q.active = m.editing;
-                v.push(q);
-                v.push(display(gw + gap, 406, gw, 32, "编辑时显示细线边框与手柄"));
-                v.push(display(
-                    0,
-                    448,
-                    width,
-                    32,
-                    "拖动组件可移动，拖动右下角可缩放；锁定后不会误触。",
-                ));
-            }
-            (WidgetKind::Clock, 0) => {
-                let cw4 = (width - 3 * gap) / 4;
-                let names = ["极简透明", "经典上下", "横向布局", "卡片布局"];
-                let layouts = [
-                    ClockLayout::Minimal,
-                    ClockLayout::Classic,
-                    ClockLayout::Horizontal,
-                    ClockLayout::Card,
-                ];
-                for (i, name) in names.iter().enumerate() {
-                    let mut q = ctl(
-                        WidgetAction::LayoutPreset(i),
-                        i as i32 * (cw4 + gap),
-                        292,
-                        cw4,
-                        32,
-                        name,
-                    );
-                    q.active = c.theme.layout == layouts[i];
-                    v.push(q);
-                }
-                let half = (width - gap) / 2;
-                v.push(ctl(
-                    WidgetAction::FontCycle,
-                    0,
-                    332,
-                    half,
-                    32,
-                    &format!("字体：{}", c.theme.font),
-                ));
-                v.push(ctl(
-                    WidgetAction::AlignCycle,
-                    half + gap,
-                    332,
-                    half,
-                    32,
-                    &format!("对齐：{}", align_name(c.theme.align)),
-                ));
-                v.push(ctl(WidgetAction::SizeMinus, 0, 372, 32, 32, "−"));
-                v.push(display(36, 372, 104, 32, &format!("字号 {}", c.theme.size)));
-                v.push(ctl(WidgetAction::SizePlus, 140, 372, 32, 32, "+"));
-                let cw3 = (width - 2 * gap) / 3;
-                let colors = [
-                    (WidgetAction::TextColorCycle, "文字颜色", c.theme.text),
-                    (WidgetAction::AccentColorCycle, "强调色", c.theme.accent),
-                    (WidgetAction::BgColorCycle, "背景色", c.theme.bg),
-                ];
-                for (i, (action, label, color)) in colors.iter().enumerate() {
-                    let mut q = ctl(*action, i as i32 * (cw3 + gap), 412, cw3, 32, label);
-                    q.swatch = Some(*color);
-                    v.push(q);
-                }
-                let gw = (width - 2 * gap) / 3;
-                let groups = [
-                    (
-                        WidgetAction::OpacityMinus,
-                        WidgetAction::OpacityPlus,
-                        format!("不透明度 {}%", c.theme.opacity),
-                    ),
-                    (
-                        WidgetAction::RadiusMinus,
-                        WidgetAction::RadiusPlus,
-                        format!("圆角 {}", c.theme.radius),
-                    ),
-                    (
-                        WidgetAction::PaddingMinus,
-                        WidgetAction::PaddingPlus,
-                        format!("内边距 {}", c.theme.padding),
-                    ),
-                ];
-                for (i, (minus, plus, label)) in groups.iter().enumerate() {
-                    let x = i as i32 * (gw + gap);
-                    v.push(ctl(*minus, x, 452, 32, 32, "−"));
-                    v.push(display(x + 36, 452, gw - 72, 32, label));
-                    v.push(ctl(*plus, x + gw - 32, 452, 32, 32, "+"));
-                }
-            }
-            (WidgetKind::Clock, 1) => {
-                let cw4 = (width - 3 * gap) / 4;
-                let names = ["显示秒数", "显示日期", "显示星期"];
-                let acts = [
-                    WidgetAction::SecondsToggle,
-                    WidgetAction::DateToggle,
-                    WidgetAction::WeekdayToggle,
-                ];
-                let flags = [c.seconds, c.date, c.weekday];
-                for i in 0..3 {
-                    let mut q = ctl(acts[i], i as i32 * (cw4 + gap), 292, cw4, 32, names[i]);
-                    q.active = flags[i];
-                    v.push(q);
-                }
-                v.push(ctl(
-                    WidgetAction::TwelveToggle,
-                    (cw4 + gap) * 3,
-                    292,
-                    cw4,
-                    32,
-                    if c.twelve {
-                        "小时制：12"
-                    } else {
-                        "小时制：24"
-                    },
-                ));
-                v.push(display(
-                    0,
-                    340,
-                    width,
-                    32,
-                    "关闭日期与星期时只显示时间；开启秒数后每秒刷新。",
-                ));
-            }
-            (WidgetKind::Wave, 0) => {
-                let cw4 = (width - 3 * gap) / 4;
-                let names = ["蓝紫", "青蓝", "白色", "自定义"];
-                let pals = [
-                    WavePalette::BluePurple,
-                    WavePalette::CyanBlue,
-                    WavePalette::White,
-                    WavePalette::Custom,
-                ];
-                for (i, name) in names.iter().enumerate() {
-                    let mut q = ctl(
-                        WidgetAction::PalettePreset(i),
-                        i as i32 * (cw4 + gap),
-                        292,
-                        cw4,
-                        32,
-                        name,
-                    );
-                    q.active = c.theme.palette == pals[i];
-                    v.push(q);
-                }
-                let cw3 = (width - 2 * gap) / 3;
-                let mut g = ctl(
-                    WidgetAction::GradientToggle,
-                    0,
-                    332,
-                    cw3,
-                    32,
-                    if c.theme.gradient {
-                        "渐变：开"
-                    } else {
-                        "渐变：关"
-                    },
-                );
-                g.active = c.theme.gradient;
-                v.push(g);
-                let mut a = ctl(WidgetAction::ColorACycle, cw3 + gap, 332, cw3, 32, "起始色");
-                a.swatch = Some(c.theme.color_a);
-                v.push(a);
-                let mut b = ctl(
-                    WidgetAction::ColorBCycle,
-                    2 * (cw3 + gap),
-                    332,
-                    cw3,
-                    32,
-                    "结束色",
-                );
-                b.swatch = Some(c.theme.color_b);
-                v.push(b);
-                v.push(display(
-                    0,
-                    372,
-                    width,
-                    32,
-                    "纯色模式使用起始色；选自定义后可点击颜色循环切换。",
-                ));
-            }
-            (WidgetKind::Wave, 1) => {
-                let cw3 = (width - 2 * gap) / 3;
-                let names = ["镜像柱形", "单向柱形", "平滑曲线"];
-                let styles = [WaveStyle::Mirror, WaveStyle::Bars, WaveStyle::Curve];
-                for (i, name) in names.iter().enumerate() {
-                    let mut q = ctl(
-                        WidgetAction::WaveStylePreset(i),
-                        i as i32 * (cw3 + gap),
-                        292,
-                        cw3,
-                        32,
-                        name,
-                    );
-                    q.active = c.theme.wave == styles[i];
-                    v.push(q);
-                }
-                let gw = (width - 2 * gap) / 3;
-                let groups = [
-                    (
-                        WidgetAction::BarWidthMinus,
-                        WidgetAction::BarWidthPlus,
-                        format!("波形宽度 {}", c.theme.bar_width),
-                    ),
-                    (
-                        WidgetAction::BarGapMinus,
-                        WidgetAction::BarGapPlus,
-                        format!("间距 {}", c.theme.bar_gap),
-                    ),
-                    (
-                        WidgetAction::BarRadiusMinus,
-                        WidgetAction::BarRadiusPlus,
-                        format!("圆角 {}", c.theme.bar_radius),
-                    ),
-                ];
-                for (i, (minus, plus, label)) in groups.iter().enumerate() {
-                    let x = i as i32 * (gw + gap);
-                    v.push(ctl(*minus, x, 332, 32, 32, "−"));
-                    v.push(display(x + 36, 332, gw - 72, 32, label));
-                    v.push(ctl(*plus, x + gw - 32, 332, 32, 32, "+"));
-                }
-                v.push(display(
-                    0,
-                    372,
-                    width,
-                    32,
-                    "波形数量随组件宽度自动计算；静音时保持细微的静态基线。",
-                ));
-            }
-            _ => {}
-        }
-        if m.confirm_delete {
-            v.push(display(
-                0,
-                552,
-                width - 216,
-                32,
-                "确认删除该组件？此操作不可恢复",
-            ));
+                ),
+                (WidgetAction::DeleteAsk, "删除"),
+            ]
+        };
+        let action_width = (width - 88 - (actions.len() as i32 - 1) * gap) / actions.len() as i32;
+        for (index, (action, text)) in actions.into_iter().enumerate() {
             v.push(ctl(
-                WidgetAction::DeleteCancel,
-                width - 208,
-                552,
-                96,
-                32,
-                "取消",
+                action,
+                88 + index as i32 * (action_width + gap),
+                88,
+                action_width,
+                30,
+                text,
             ));
-            let mut q = ctl(
-                WidgetAction::DeleteConfirm,
-                width - 104,
-                552,
-                104,
-                32,
-                "确认删除",
-            );
-            q.active = true;
-            v.push(q);
-        } else {
-            let mut q = ctl(
-                WidgetAction::LockToggle,
-                0,
-                552,
-                140,
-                32,
-                if c.layout.locked {
-                    "解除锁定"
-                } else {
-                    "锁定位置"
-                },
-            );
-            q.active = c.layout.locked;
-            v.push(q);
-            v.push(ctl(
-                WidgetAction::EnableToggle,
-                148,
-                552,
-                140,
-                32,
-                if c.enabled {
-                    "停用组件"
-                } else {
-                    "启用组件"
-                },
-            ));
-            v.push(ctl(WidgetAction::DeleteAsk, 296, 552, 114, 32, "删除组件"));
         }
+        v.push(display(
+            0,
+            306,
+            width,
+            28,
+            "24 小时制 · 时间 / 日期 / 星期 · 透明背景",
+        ));
+        let mut light = ctl(
+            WidgetAction::TextColorCycle,
+            0,
+            348,
+            (width - gap) / 2,
+            36,
+            if color_luma(c.theme.text) > 0.5 {
+                "文字：浅色"
+            } else {
+                "文字：深色"
+            },
+        );
+        light.swatch = Some(c.theme.text);
+        v.push(light);
+        v.push(ctl(
+            WidgetAction::SizeMinus,
+            (width + gap) / 2,
+            348,
+            36,
+            36,
+            "−",
+        ));
+        v.push(display(
+            (width + gap) / 2 + 40,
+            348,
+            (width - gap) / 2 - 116,
+            36,
+            &format!("字号 {}", c.theme.size),
+        ));
+        v.push(ctl(WidgetAction::SizePlus, width - 36, 348, 36, 36, "+"));
+        v.push(display(
+            0,
+            404,
+            width,
+            28,
+            &format!(
+                "位置 X {} · Y {}    尺寸 {} × {} DIP",
+                c.layout.x, c.layout.y, c.layout.width, c.layout.height
+            ),
+        ));
+        v.push(display(
+            0,
+            445,
+            width,
+            28,
+            "编辑布局后，拖动组件移动位置，拖动右下角调整大小。",
+        ));
         return v;
     }
     let mut edit_layout = ctl(
@@ -2570,14 +2111,17 @@ fn widget_controls(m: &WidgetManager, width: i32) -> Vec<UiControl> {
         let c = &m.clocks[idx];
         let mut sw = ctl(
             WidgetAction::CardToggle(idx),
-            x + cw - 60,
+            x + cw - 72,
             y + 16,
-            44,
-            26,
-            "",
+            56,
+            30,
+            match c.lifecycle() {
+                WidgetLifecycle::Visible => "隐藏",
+                WidgetLifecycle::Hidden => "显示",
+                WidgetLifecycle::Disabled => "启用",
+            },
         );
-        sw.style = UiStyle::Toggle;
-        sw.active = matches!(c.lifecycle(), WidgetLifecycle::Visible);
+        sw.active = false;
         v.push(sw);
     }
     v
@@ -2588,9 +2132,16 @@ fn color_luma(color: u32) -> f32 {
     let b = ((color >> 16) & 0xff) as f32 / 255.0;
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
+fn clock_text_color(color: u32) -> u32 {
+    if color_luma(color) > 0.5 {
+        theme::c(0xF4F7FC)
+    } else {
+        theme::c(0x263247)
+    }
+}
 fn preview_backdrop(c: &Clock) -> u32 {
     let lit = match c.kind {
-        WidgetKind::Clock => color_luma(c.theme.text),
+        WidgetKind::Clock => color_luma(clock_text_color(c.theme.text)),
         WidgetKind::Wave => color_luma(c.theme.color_a).max(color_luma(c.theme.color_b)),
     };
     if lit > 0.55 {
@@ -2599,129 +2150,54 @@ fn preview_backdrop(c: &Clock) -> u32 {
         theme::c(0xF1F4F9)
     }
 }
-unsafe fn draw_clock_preview(dc: HDC, area: RECT, c: &Clock, backdrop: u32) {
-    let w = (area.right - area.left).max(1);
+unsafe fn draw_clock_preview(dc: HDC, area: RECT, c: &Clock, _backdrop: u32) {
     let h = (area.bottom - area.top).max(1);
-    let th = &c.theme;
+    let w = (area.right - area.left).max(1);
     let time = c.time_text();
     let date = c.date_text();
-    let has_date = !date.is_empty();
-    let factor = h as f32 / c.layout.height.max(1) as f32;
-    if th.opacity > 0 {
-        let col = theme::mix(backdrop, th.bg, th.opacity as f32 / 100.0);
-        let rad = (th.radius.clamp(0, 80) as f32 * factor).round() as i32;
-        manager::rounded_fill(dc, area, col, rad);
-    }
-    let mut time_px = (th.size as f32 * factor).round() as i32;
-    if th.layout == ClockLayout::Horizontal {
-        time_px = (time_px as f32 * 0.78).round() as i32;
-    }
-    let max_w = if th.layout == ClockLayout::Horizontal {
-        w as f32 * 0.42
+    let compact = w < 150;
+    let mut time_px = ((c.theme.size as f32 * h as f32 / c.layout.height.max(1) as f32).round()
+        as i32)
+        .clamp(8, h);
+    let date_est = if compact {
+        0.0
     } else {
-        w as f32 * 0.92
+        em_width(&date) * time_px as f32 * 0.40
     };
-    let tw_est = em_width(&time) * time_px as f32;
-    if tw_est > max_w {
-        time_px = (time_px as f32 * max_w / tw_est).round() as i32;
-    }
-    if has_date {
-        let dw_est = em_width(&date) * (time_px as f32 * 0.42).max(6.0);
-        if dw_est > max_w {
-            time_px = (time_px as f32 * max_w / dw_est).round() as i32;
-        }
-    }
-    let time_px = time_px.clamp(6, h.max(6));
-    let date_px = ((time_px as f32 * 0.42).round() as i32).clamp(6, h.max(6));
-    let centered = matches!(th.align, TextAlign::Center);
-    if th.layout == ClockLayout::Horizontal {
-        let split = area.left + (w as f32 * 0.56) as i32;
-        manager::label(
-            dc,
-            RECT {
-                left: area.left,
-                right: split,
-                ..area
-            },
-            &time,
-            time_px,
-            th.text,
-            true,
-        );
-        if has_date {
-            manager::label(
-                dc,
-                RECT {
-                    left: split,
-                    right: area.right,
-                    ..area
-                },
-                &date,
-                date_px,
-                th.accent,
-                true,
-            );
-        }
-        return;
-    }
-    let gap = (time_px / 16).max(1);
-    let divider = if th.layout == ClockLayout::Classic && has_date {
-        (h / 60).max(1)
-    } else {
-        0
-    };
-    let block = time_px
-        + if has_date {
-            gap * 2 + divider + date_px
-        } else {
-            0
-        };
-    let mut y = area.top + (h - block).max(0) / 2;
+    let time_est = em_width(&time) * time_px as f32;
+    let scale = ((w as f32 * 0.94) / date_est.max(time_est).max(1.0))
+        .min(h as f32 * 0.84 / (time_px as f32 * if compact { 1.0 } else { 1.48 }))
+        .min(1.0);
+    time_px = (time_px as f32 * scale).round().max(8.0) as i32;
+    let date_px = ((time_px as f32 * 0.40).round() as i32).max(7);
+    let gap = (time_px / 12).max(2);
+    let block = time_px + if compact { 0 } else { gap + date_px };
+    let top = area.top + (h - block) / 2;
+    let color = clock_text_color(c.theme.text);
     manager::label(
         dc,
         RECT {
-            left: area.left,
-            top: y,
-            right: area.right,
-            bottom: y + time_px,
+            top,
+            bottom: top + time_px,
+            ..area
         },
         &time,
         time_px,
-        th.text,
-        centered,
+        color,
+        true,
     );
-    y += time_px;
-    if has_date {
-        y += gap;
-        if divider > 0 {
-            let dw = (w as f32 * 0.34) as i32;
-            let lx = area.left + (w - dw) / 2;
-            manager::rounded_fill(
-                dc,
-                RECT {
-                    left: lx,
-                    top: y,
-                    right: lx + dw,
-                    bottom: y + divider,
-                },
-                th.accent,
-                divider,
-            );
-            y += divider;
-        }
-        y += gap;
+    if !compact {
         manager::label(
             dc,
             RECT {
-                left: area.left,
-                top: y,
-                right: area.right,
-                bottom: y + date_px,
+                top: top + time_px + gap,
+                bottom: top + block,
+                ..area
             },
             &date,
             date_px,
-            th.accent,
-            centered,
+            color,
+            true,
         );
     }
 }
@@ -2885,37 +2361,6 @@ pub(super) unsafe fn paint(dc: HDC, dpi: u32, left: i32, right: i32) {
             match c.style {
                 UiStyle::Display => {
                     manager::label(dc, r, &c.text, px(13), p.muted, true);
-                }
-                UiStyle::Toggle => {
-                    let height = (r.bottom - r.top).max(1);
-                    manager::rounded_fill(
-                        dc,
-                        r,
-                        if c.active {
-                            p.accent
-                        } else {
-                            theme::mix(p.bg, p.text, 0.2)
-                        },
-                        height,
-                    );
-                    let inset = px(3);
-                    let th = (height - inset * 2).max(1);
-                    let tx = if c.active {
-                        r.right - inset - th
-                    } else {
-                        r.left + inset
-                    };
-                    manager::rounded_fill(
-                        dc,
-                        RECT {
-                            left: tx,
-                            top: r.top + inset,
-                            right: tx + th,
-                            bottom: r.bottom - inset,
-                        },
-                        0xffffff,
-                        th,
-                    );
                 }
                 UiStyle::Card => match c.action {
                     WidgetAction::Card(idx) => {
@@ -3114,9 +2559,9 @@ pub(super) unsafe fn paint(dc: HDC, dpi: u32, left: i32, right: i32) {
                                 bottom: r.bottom - px(14),
                             },
                             if kind == WidgetKind::Clock {
-                                "大号时间与日期，四种布局与自定义配色"
+                                "时间在上，日期和星期在下"
                             } else {
-                                "系统输出音频的实时波形，三种样式"
+                                "系统音频实时声浪，支持横版和竖版"
                             },
                             px(12),
                             p.muted,
@@ -3377,39 +2822,11 @@ pub(super) unsafe fn paint(dc: HDC, dpi: u32, left: i32, right: i32) {
                 false,
             );
         } else if let Some(c) = m.clocks.iter().find(|c| Some(c.id) == m.selected) {
-            if let Some(idx) = m.clocks.iter().position(|x| x.id == c.id) {
-                manager::label(
-                    dc,
-                    RECT {
-                        left: left + px(84),
-                        top: px(90),
-                        right: left + px(width - 120),
-                        bottom: px(118),
-                    },
-                    &widget_title(m, idx),
-                    px(18),
-                    p.text,
-                    false,
-                );
-            }
-            manager::label(
-                dc,
-                RECT {
-                    left: left + px(width - 110),
-                    top: px(90),
-                    right,
-                    bottom: px(118),
-                },
-                widget_status(c),
-                px(12),
-                p.muted,
-                true,
-            );
             let pr = RECT {
                 left: left,
-                top: px(if c.kind == WidgetKind::Wave { 122 } else { 128 }),
+                top: px(122),
                 right: left + px(width),
-                bottom: px(if c.kind == WidgetKind::Wave { 292 } else { 236 }),
+                bottom: px(292),
             };
             let bg = preview_backdrop(c);
             manager::rounded_fill(dc, pr, bg, px(14));
@@ -3592,58 +3009,25 @@ pub(super) unsafe fn click(x: i32, y: i32) {
                 match other {
                     WidgetAction::LockToggle => c.layout.locked = !c.layout.locked,
                     WidgetAction::EnableToggle => c.enabled = !c.enabled,
-                    WidgetAction::LayoutPreset(i) => {
-                        c.theme.layout = match i {
-                            0 => ClockLayout::Minimal,
-                            1 => ClockLayout::Classic,
-                            2 => ClockLayout::Horizontal,
-                            _ => ClockLayout::Card,
-                        };
-                        if i == 3 && c.theme.opacity == 0 {
-                            c.theme.opacity = 55;
-                        }
-                    }
-                    WidgetAction::FontCycle => {
-                        let idx = FONT_CHOICES
-                            .iter()
-                            .position(|f| f.eq_ignore_ascii_case(&c.theme.font))
-                            .map(|i| (i + 1) % FONT_CHOICES.len())
-                            .unwrap_or(0);
-                        c.theme.font = FONT_CHOICES[idx].into();
-                    }
                     WidgetAction::SizeMinus => c.theme.size = (c.theme.size - 4).max(16),
                     WidgetAction::SizePlus => c.theme.size = (c.theme.size + 4).min(160),
-                    WidgetAction::AlignCycle => {
-                        c.theme.align = match c.theme.align {
-                            TextAlign::Center => TextAlign::Left,
-                            TextAlign::Left => TextAlign::Right,
-                            TextAlign::Right => TextAlign::Center,
+                    WidgetAction::TextColorCycle => {
+                        c.theme.text = if color_luma(c.theme.text) > 0.5 {
+                            theme::c(0x263247)
+                        } else {
+                            theme::c(0xF4F7FC)
                         };
                     }
-                    WidgetAction::TextColorCycle => {
-                        c.theme.text = next_swatch(c.theme.text, &TEXT_SWATCHES)
-                    }
-                    WidgetAction::AccentColorCycle => {
-                        c.theme.accent = next_swatch(c.theme.accent, &ACCENT_SWATCHES)
-                    }
-                    WidgetAction::BgColorCycle => {
-                        c.theme.bg = next_swatch(c.theme.bg, &BG_SWATCHES);
-                        if c.theme.opacity == 0 {
-                            c.theme.opacity = 35;
-                        }
-                    }
-                    WidgetAction::OpacityMinus => c.theme.opacity = (c.theme.opacity - 5).max(0),
-                    WidgetAction::OpacityPlus => c.theme.opacity = (c.theme.opacity + 5).min(100),
-                    WidgetAction::RadiusMinus => c.theme.radius = (c.theme.radius - 2).max(0),
-                    WidgetAction::RadiusPlus => c.theme.radius = (c.theme.radius + 2).min(80),
-                    WidgetAction::PaddingMinus => c.theme.padding = (c.theme.padding - 2).max(0),
-                    WidgetAction::PaddingPlus => c.theme.padding = (c.theme.padding + 2).min(48),
-                    WidgetAction::SecondsToggle => c.seconds = !c.seconds,
-                    WidgetAction::DateToggle => c.date = !c.date,
-                    WidgetAction::WeekdayToggle => c.weekday = !c.weekday,
-                    WidgetAction::TwelveToggle => c.twelve = !c.twelve,
                     WidgetAction::WaveStylePreset(i) => {
                         if let Some(st) = WAVE_STYLES.get(i) {
+                            if *st == WaveStyle::Vertical
+                                && c.theme.wave != WaveStyle::Vertical
+                                && c.layout.width == 360
+                                && c.layout.height == 140
+                            {
+                                c.layout.width = 140;
+                                c.layout.height = 360;
+                            }
                             c.theme.wave = *st;
                         }
                     }
@@ -3675,42 +3059,6 @@ pub(super) unsafe fn click(x: i32, y: i32) {
                             2 => SilenceMode::Breath,
                             _ => SilenceMode::Baseline,
                         };
-                    }
-                    WidgetAction::ColorACycle => {
-                        c.theme.color_a = next_swatch(c.theme.color_a, &WAVE_SWATCHES);
-                        c.theme.palette = WavePalette::Custom;
-                    }
-                    WidgetAction::ColorBCycle => {
-                        c.theme.color_b = next_swatch(c.theme.color_b, &WAVE_SWATCHES);
-                        c.theme.palette = WavePalette::Custom;
-                    }
-                    WidgetAction::BarWidthMinus => {
-                        c.theme.bar_width = (c.theme.bar_width - 1).max(2)
-                    }
-                    WidgetAction::BarWidthPlus => {
-                        c.theme.bar_width = (c.theme.bar_width + 1).min(24)
-                    }
-                    WidgetAction::BarGapMinus => c.theme.bar_gap = (c.theme.bar_gap - 1).max(0),
-                    WidgetAction::BarGapPlus => c.theme.bar_gap = (c.theme.bar_gap + 1).min(24),
-                    WidgetAction::BarRadiusMinus => {
-                        c.theme.bar_radius = (c.theme.bar_radius - 1).max(0)
-                    }
-                    WidgetAction::BarRadiusPlus => {
-                        c.theme.bar_radius = (c.theme.bar_radius + 1).min(12)
-                    }
-                    WidgetAction::WidthMinus => c.layout.width = (c.layout.width - 16).max(140),
-                    WidgetAction::WidthPlus => c.layout.width = (c.layout.width + 16).min(1200),
-                    WidgetAction::HeightMinus => c.layout.height = (c.layout.height - 12).max(65),
-                    WidgetAction::HeightPlus => c.layout.height = (c.layout.height + 12).min(800),
-                    WidgetAction::CenterH => {
-                        let area = monitor_info(monitor_for(&c.layout.monitor)).1;
-                        c.layout.anchor = "top-left".into();
-                        c.layout.x = ((area.right - area.left) - c.layout.width) / 2;
-                    }
-                    WidgetAction::CenterV => {
-                        let area = monitor_info(monitor_for(&c.layout.monitor)).1;
-                        c.layout.anchor = "top-left".into();
-                        c.layout.y = ((area.bottom - area.top) - c.layout.height) / 2;
                     }
                     _ => {}
                 }
@@ -3868,15 +3216,7 @@ pub(super) unsafe fn event(
             let minute = (now.wHour, now.wMinute);
             let minute_changed = m.minute != Some(minute);
             m.minute = Some(minute);
-            let second_changed = m.second != Some(now.wSecond);
-            m.second = Some(now.wSecond);
-            let seconds_active = m.clocks.iter().any(|c| {
-                matches!(c.kind, WidgetKind::Clock)
-                    && c.seconds
-                    && (m.windows.contains_key(&c.id) || m.page)
-            });
-            let changed = minute_changed || (second_changed && seconds_active);
-            if changed {
+            if minute_changed {
                 for c in &m.clocks {
                     if let Some(win) = m.windows.get(&c.id) {
                         let _ = c.draw(

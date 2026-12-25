@@ -1149,7 +1149,6 @@ unsafe fn run_inner() -> windows::core::Result<()> {
     theme::apply(preferences.style);
     set_metrics_from_style(preferences.style);
     normalize_preferences(&mut preferences, items.len());
-    running::refresh(&items);
     let (tray_icon, owns_tray_icon) = load_tray_icon();
     // A separate hidden top-level window takes foreground focus for modal UI.
     let menu_owner = CreateWindowExW(
@@ -1229,6 +1228,12 @@ unsafe fn run_inner() -> windows::core::Result<()> {
     {
         stop_dock(&mut state);
         show_error(&format!("Dock 初始化失败 {e}"));
+    }
+    if dock_visible() {
+        let dock = dock_window();
+        if !dock.is_invalid() {
+            SetTimer(Some(dock), 2, 250, None);
+        }
     }
     if add_tray_icon(hwnd, state.tray_icon).is_err() {
         if !dock_visible() && widgets::snapshot().is_empty() {
