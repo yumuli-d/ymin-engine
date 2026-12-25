@@ -22,7 +22,7 @@ pub(super) fn window() -> HWND {
 }
 const LIST: i32 = 10;
 const SIDEBAR: i32 = 162;
-const CONTENT_LEFT: i32 = SIDEBAR + 24;
+pub(super) const CONTENT_LEFT: i32 = SIDEBAR + 24;
 // GDI COLORREF values are stored as BGR.
 const APPS_TAB: usize = 12;
 const SETTINGS_TAB: usize = 13;
@@ -30,8 +30,9 @@ use theme::*;
 const LOOK: usize = 14;
 const NAV: [usize; 4] = [APPS_TAB, LOOK, SETTINGS_TAB, 514];
 const NAMES: [&str; 4] = ["应用管理", "Dock 外观", "系统设置", "组件管理"];
+const PAGE_TITLES: [&str; 4] = ["应用管理", "Dock 外观", "系统设置", "桌面组件"];
 const MODES_TEXT: [&str; 3] = ["跟随系统", "浅色", "深色"];
-const TITLE_HEIGHT: i32 = 36;
+pub(super) const TITLE_HEIGHT: i32 = 36;
 const MINIMIZE: usize = 20;
 const MAXIMIZE: usize = 21;
 const CLOSE: usize = 22;
@@ -1749,8 +1750,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 high_signed(l.0) * 96 / dpi as i32 - TITLE_HEIGHT,
             );
         }
-        WM_MOUSEMOVE if PAGE.get() == 3 && w.0 & 1 != 0 => {
-            widgets::parameter(low_signed(l.0) * 96 / dpi as i32 - CONTENT_LEFT, false)
+        WM_MOUSEMOVE if PAGE.get() == 3 => {
+            let x = low_signed(l.0) * 96 / dpi as i32 - CONTENT_LEFT;
+            let y = high_signed(l.0) * 96 / dpi as i32 - TITLE_HEIGHT;
+            widgets::hover(x, y);
+            if w.0 & 1 != 0 {
+                widgets::parameter(x, false);
+            }
         }
         WM_LBUTTONUP if PAGE.get() == 3 => {
             widgets::parameter(0, true);
@@ -1997,7 +2003,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 None,
                 DI_NORMAL,
             );
-            line(20, 36, NAMES[page], TITLE, p.text);
+            line(20, 36, PAGE_TITLES[page], TITLE, p.text);
             let count = ROWS.with_borrow(Vec::len);
             for (y, name) in [(60, "Dock"), (185, "桌面组件"), (266, "通用")] {
                 label(
@@ -2022,7 +2028,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     help.as_str(),
                     "选择材质并实时调整桌面上的 Dock",
                     "管理界面主题、启动方式和桌面行为",
-                    "时间日期 · 两行显示",
+                    "管理桌面上的小组件与外观",
                 ][page],
                 SMALL,
                 p.muted,

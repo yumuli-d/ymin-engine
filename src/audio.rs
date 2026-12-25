@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) const BARS: usize = 48;
+pub(super) const BARS: usize = 512;
 static LEVELS: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
 static THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -88,6 +88,7 @@ unsafe fn capture_stream() -> windows::core::Result<()> {
         )?;
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
+        let mut smooth = 0.0_f32;
         while !STOP.load(Ordering::Relaxed) {
             let mut peak = 0.0_f32;
             loop {
@@ -148,7 +149,20 @@ unsafe fn capture_stream() -> windows::core::Result<()> {
             }
             {
                 let mut levels = LEVELS.lock().unwrap_or_else(|e| e.into_inner());
-                levels.push_back(peak.clamp(0.0, 1.0));
+                let target = if peak < 0.0015 {
+                    0.0
+                } else {
+                    peak.clamp(0.0, 1.0)
+                };
+                if target > smooth {
+                    smooth += (target - smooth) * 0.45;
+                } else {
+                    smooth *= 0.88;
+                }
+                if smooth < 0.0005 {
+                    smooth = 0.0;
+                }
+                levels.push_back(smooth);
                 while levels.len() > BARS * 4 {
                     levels.pop_front();
                 }
