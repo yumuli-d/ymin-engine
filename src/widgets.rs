@@ -47,8 +47,14 @@ enum WaveStyle {
     Mirror,
     /// Bars growing upward from the bottom edge.
     Bars,
+    /// A matrix of discrete dots.
+    Dots,
     /// A continuous smooth curve.
     Curve,
+    /// Two layered spectrum ribbons.
+    Dual,
+    /// A radial spectrum around a ring.
+    Ring,
 }
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -57,13 +63,52 @@ enum WavePalette {
     BluePurple,
     CyanBlue,
     White,
+    FogPurple,
+    Glacier,
+    Sunset,
+    Moonlight,
+    Lime,
+    Dream,
+    WarmSand,
+    Neon,
+    Aurora,
+    SeaSalt,
+    Rose,
     Custom,
+}
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum WaveBand {
+    #[default]
+    Full,
+    Low,
+    Mid,
+    High,
+}
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum SilenceMode {
+    #[default]
+    Baseline,
+    Hidden,
+    Breath,
 }
 fn wave_palette_colors(palette: WavePalette) -> (u32, u32) {
     match palette {
         WavePalette::BluePurple => (theme::c(0x7B86FF), theme::c(0xB07CFF)),
         WavePalette::CyanBlue => (theme::c(0x46D8D4), theme::c(0x4D9BFF)),
         WavePalette::White => (theme::c(0xFFFFFF), theme::c(0xB7C4D9)),
+        WavePalette::FogPurple => (theme::c(0xC4B5FD), theme::c(0x93C5FD)),
+        WavePalette::Glacier => (theme::c(0xA5F3FC), theme::c(0x7DD3FC)),
+        WavePalette::Sunset => (theme::c(0xFB7185), theme::c(0xFDBA74)),
+        WavePalette::Moonlight => (theme::c(0xE2E8F0), theme::c(0x94A3B8)),
+        WavePalette::Lime => (theme::c(0xBEF264), theme::c(0x34D399)),
+        WavePalette::Dream => (theme::c(0xC084FC), theme::c(0xF0ABFC)),
+        WavePalette::WarmSand => (theme::c(0xFDE68A), theme::c(0xF59E0B)),
+        WavePalette::Neon => (theme::c(0x22D3EE), theme::c(0xA855F7)),
+        WavePalette::Aurora => (theme::c(0x5EEAD4), theme::c(0x818CF8)),
+        WavePalette::SeaSalt => (theme::c(0x99F6E4), theme::c(0xBAE6FD)),
+        WavePalette::Rose => (theme::c(0xF9A8D4), theme::c(0xFB7185)),
         WavePalette::Custom => (theme::c(0x7B86FF), theme::c(0xB07CFF)),
     }
 }
@@ -77,19 +122,72 @@ fn clock_layout_name(layout: ClockLayout) -> &'static str {
 }
 fn wave_style_name(style: WaveStyle) -> &'static str {
     match style {
-        WaveStyle::Mirror => "镜像柱形",
-        WaveStyle::Bars => "单向柱形",
-        WaveStyle::Curve => "平滑曲线",
+        WaveStyle::Mirror => "镜像频谱",
+        WaveStyle::Bars => "单向频谱",
+        WaveStyle::Dots => "圆点矩阵",
+        WaveStyle::Curve => "流动曲线",
+        WaveStyle::Dual => "双层波形",
+        WaveStyle::Ring => "环形频谱",
     }
 }
 fn wave_palette_name(palette: WavePalette) -> &'static str {
     match palette {
         WavePalette::BluePurple => "蓝紫",
         WavePalette::CyanBlue => "青蓝",
-        WavePalette::White => "白色",
+        WavePalette::White => "纯白",
+        WavePalette::FogPurple => "雾紫",
+        WavePalette::Glacier => "冰川",
+        WavePalette::Sunset => "落日",
+        WavePalette::Moonlight => "月光",
+        WavePalette::Lime => "青柠",
+        WavePalette::Dream => "梦境",
+        WavePalette::WarmSand => "暖砂",
+        WavePalette::Neon => "霓虹",
+        WavePalette::Aurora => "极光",
+        WavePalette::SeaSalt => "海盐",
+        WavePalette::Rose => "玫瑰",
         WavePalette::Custom => "自定义",
     }
 }
+fn wave_band_name(band: WaveBand) -> &'static str {
+    match band {
+        WaveBand::Full => "全频段",
+        WaveBand::Low => "低频增强",
+        WaveBand::Mid => "中频突出",
+        WaveBand::High => "高频突出",
+    }
+}
+fn silence_name(mode: SilenceMode) -> &'static str {
+    match mode {
+        SilenceMode::Baseline => "细微基线",
+        SilenceMode::Hidden => "完全隐藏",
+        SilenceMode::Breath => "轻微呼吸",
+    }
+}
+const WAVE_STYLES: [WaveStyle; 6] = [
+    WaveStyle::Mirror,
+    WaveStyle::Bars,
+    WaveStyle::Dots,
+    WaveStyle::Curve,
+    WaveStyle::Dual,
+    WaveStyle::Ring,
+];
+const WAVE_PALETTES: [WavePalette; 14] = [
+    WavePalette::FogPurple,
+    WavePalette::Glacier,
+    WavePalette::Sunset,
+    WavePalette::Moonlight,
+    WavePalette::Lime,
+    WavePalette::Dream,
+    WavePalette::WarmSand,
+    WavePalette::Neon,
+    WavePalette::Aurora,
+    WavePalette::SeaSalt,
+    WavePalette::Rose,
+    WavePalette::White,
+    WavePalette::BluePurple,
+    WavePalette::CyanBlue,
+];
 /// Unified per-instance appearance. Fields are shared by both widget kinds so
 /// every instance owns its complete look and never borrows the settings theme.
 /// All fields have serde defaults, so engine.json files from earlier versions
@@ -121,6 +219,20 @@ struct WidgetTheme {
     bar_width: i32,
     bar_gap: i32,
     bar_radius: i32,
+    gradient_angle: i32,
+    wave_opacity: i32,
+    glow: bool,
+    max_amplitude: i32,
+    dot_size: i32,
+    dot_gap_y: i32,
+    curve_smoothing: i32,
+    ring_inner: i32,
+    ring_line: i32,
+    sensitivity: i32,
+    smoothing: i32,
+    falloff: i32,
+    band: WaveBand,
+    silence: SilenceMode,
 }
 impl Default for WidgetTheme {
     fn default() -> Self {
@@ -149,6 +261,20 @@ impl Default for WidgetTheme {
             bar_width: 6,
             bar_gap: 4,
             bar_radius: 3,
+            gradient_angle: 0,
+            wave_opacity: 100,
+            glow: false,
+            max_amplitude: 85,
+            dot_size: 4,
+            dot_gap_y: 5,
+            curve_smoothing: 55,
+            ring_inner: 55,
+            ring_line: 4,
+            sensitivity: 100,
+            smoothing: 45,
+            falloff: 50,
+            band: WaveBand::Full,
+            silence: SilenceMode::Baseline,
         }
     }
 }
@@ -405,27 +531,34 @@ unsafe fn wave_brush(
     a: u32,
     b: u32,
     area: D2D_RECT_F,
+    alpha: f32,
+    angle_deg: f32,
 ) -> windows::core::Result<windows::Win32::Graphics::Direct2D::ID2D1LinearGradientBrush> {
     use windows::Win32::Graphics::Direct2D::Common::*;
     use windows::Win32::Graphics::Direct2D::*;
     let stops = [
         D2D1_GRADIENT_STOP {
             position: 0.0,
-            color: theme::brush_color(a, 1.0),
+            color: theme::brush_color(a, alpha),
         },
         D2D1_GRADIENT_STOP {
             position: 1.0,
-            color: theme::brush_color(b, 1.0),
+            color: theme::brush_color(b, alpha),
         },
     ];
     let target: ID2D1RenderTarget = dc.cast()?;
     let collection =
         target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
     let mut props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
-    props.startPoint.X = area.left;
-    props.startPoint.Y = area.top;
-    props.endPoint.X = area.right;
-    props.endPoint.Y = area.top;
+    let angle = angle_deg.to_radians();
+    let (sn, cs) = angle.sin_cos();
+    let cx = (area.left + area.right) * 0.5;
+    let cy = (area.top + area.bottom) * 0.5;
+    let half = ((area.right - area.left) * cs.abs() + (area.bottom - area.top) * sn.abs()) * 0.5;
+    props.startPoint.X = cx - cs * half;
+    props.startPoint.Y = cy - sn * half;
+    props.endPoint.X = cx + cs * half;
+    props.endPoint.Y = cy + sn * half;
     target.CreateLinearGradientBrush(&props, None, &collection)
 }
 fn curve_value(values: &[f32], t: f32) -> f32 {
@@ -449,6 +582,376 @@ fn curve_value(values: &[f32], t: f32) -> f32 {
             + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * f * f * f);
     v.clamp(0.0, 1.0)
 }
+#[derive(Clone, Copy)]
+enum WavePrim {
+    Bar {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        alpha: f32,
+    },
+    Dot {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        alpha: f32,
+    },
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        w: f32,
+        alpha: f32,
+    },
+}
+struct WaveRuntime {
+    last: std::time::Instant,
+    values: Vec<f32>,
+}
+thread_local! {
+    static WAVE_RUNTIME: RefCell<std::collections::HashMap<u64, WaveRuntime>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+fn band_weight(band: WaveBand, freq: f32) -> f32 {
+    let l = (freq.max(1.0) / 1000.0).log2();
+    match band {
+        WaveBand::Full => 1.0,
+        WaveBand::Low => 1.0 + 0.9 * (-((l + 3.2) * (l + 3.2)) / 2.0).exp(),
+        WaveBand::Mid => 1.0 + 0.9 * (-(l * l) / 1.4).exp(),
+        WaveBand::High => 1.0 + 1.0 * (-((l - 2.7) * (l - 2.7)) / 1.6).exp(),
+    }
+}
+fn band_sample(values: &[f32], t: f32) -> f32 {
+    let n = values.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let pos = t.clamp(0.0, 1.0) * (n - 1) as f32;
+    let i = pos.floor() as usize;
+    let f = pos - i as f32;
+    let a = values[i.min(n - 1)];
+    let b = values[(i + 1).min(n - 1)];
+    a + (b - a) * f
+}
+fn resample(values: &[f32], count: usize) -> Vec<f32> {
+    (0..count)
+        .map(|i| band_sample(values, (i as f32 + 0.5) / count.max(1) as f32))
+        .collect()
+}
+fn curve_sample(values: &[f32], t: f32, smoothing: f32) -> f32 {
+    let linear = band_sample(values, t);
+    if smoothing <= 0.01 {
+        linear
+    } else {
+        linear + (curve_value(values, t) - linear) * smoothing.clamp(0.0, 1.0)
+    }
+}
+/// Apply per-instance sensitivity, band weights and attack/release smoothing to
+/// the shared spectrum. Silence decoration is applied afterwards so it never
+/// feeds the analysis state.
+fn wave_spectrum(c: &Clock, key: u64) -> Vec<f32> {
+    let th = &c.theme;
+    let raw = audio::snapshot();
+    let silent = audio::is_silent();
+    let sensitivity = th.sensitivity.clamp(40, 250) as f32 / 100.0;
+    let target: Vec<f32> = (0..audio::BANDS)
+        .map(|i| {
+            let w = band_weight(th.band, audio::band_center(i));
+            let v = (raw.get(i).copied().unwrap_or(0.0) * w).clamp(0.0, 1.0);
+            (1.0 - (1.0 - v).powf(sensitivity)).clamp(0.0, 1.0)
+        })
+        .collect();
+    let now = std::time::Instant::now();
+    let mut out = WAVE_RUNTIME.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let e = map.entry(key).or_insert_with(|| WaveRuntime {
+            last: now,
+            values: target.clone(),
+        });
+        if e.values.len() != target.len() {
+            e.values = target.clone();
+        }
+        let dt = (now - e.last).as_secs_f32().clamp(0.002, 0.08);
+        e.last = now;
+        let sm = th.smoothing.clamp(0, 100) as f32 / 100.0;
+        let attack_ms = 18.0 + sm * 42.0;
+        let release_ms = 60.0 + (100 - th.falloff.clamp(0, 100)) as f32 * 2.4 + sm * 20.0;
+        let ka = 1.0 - (-dt * 1000.0 / attack_ms.max(1.0)).exp();
+        let kr = 1.0 - (-dt * 1000.0 / release_ms.max(1.0)).exp();
+        for i in 0..target.len() {
+            let t = target[i];
+            let cur = e.values[i];
+            e.values[i] = if t > cur {
+                cur + (t - cur) * ka
+            } else {
+                cur + (t - cur) * kr
+            };
+        }
+        e.values.clone()
+    });
+    if silent {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f32())
+            .unwrap_or(0.0);
+        match th.silence {
+            SilenceMode::Hidden => out.iter_mut().for_each(|v| *v = 0.0),
+            SilenceMode::Baseline => out.iter_mut().for_each(|v| *v = 0.04),
+            SilenceMode::Breath => {
+                for (i, v) in out.iter_mut().enumerate() {
+                    *v = (0.032 + 0.022 * (t * 1.35 + i as f32 * 0.11).sin()).max(0.0);
+                }
+            }
+        }
+    }
+    out
+}
+fn wave_primitives(
+    th: &WidgetTheme,
+    bands: &[f32],
+    x0: f32,
+    y0: f32,
+    w: f32,
+    h: f32,
+) -> Vec<WavePrim> {
+    let mut out = Vec::new();
+    let max_amp = (th.max_amplitude.clamp(20, 100) as f32 / 100.0).max(0.1);
+    let mid = y0 + h * 0.5;
+    match th.wave {
+        WaveStyle::Mirror | WaveStyle::Bars => {
+            let bw = th.bar_width.clamp(2, 24) as f32;
+            let gap = th.bar_gap.clamp(0, 24) as f32;
+            let count = (((w + gap) / (bw + gap)).floor() as usize).max(1);
+            let vals = resample(bands, count);
+            let step = w / count as f32;
+            let dw = bw.min((step - gap).max(1.0)).max(1.0);
+            let rad = (th.bar_radius.clamp(0, 12) as f32)
+                .min(dw * 0.5)
+                .min(h * 0.5);
+            for (i, v) in vals.iter().enumerate() {
+                let v = v.clamp(0.0, 1.0);
+                let x = x0 + step * (i as f32 + 0.5) - dw * 0.5;
+                if th.wave == WaveStyle::Mirror {
+                    let half = (h * 0.46 * max_amp * v).max(0.8);
+                    out.push(WavePrim::Bar {
+                        x,
+                        y: mid - half,
+                        w: dw,
+                        h: half * 2.0,
+                        r: rad,
+                        alpha: 1.0,
+                    });
+                } else {
+                    let bh = (h * 0.92 * max_amp * v).max(1.0);
+                    out.push(WavePrim::Bar {
+                        x,
+                        y: y0 + h - bh,
+                        w: dw,
+                        h: bh,
+                        r: rad,
+                        alpha: 1.0,
+                    });
+                }
+            }
+        }
+        WaveStyle::Dots => {
+            let ds = th.dot_size.clamp(2, 16) as f32;
+            let gx = th.bar_gap.clamp(0, 24) as f32;
+            let gy = th.dot_gap_y.clamp(1, 24) as f32;
+            let cols = (((w + gx) / (ds + gx)).floor() as usize).max(1);
+            let rows = (((h + gy) / (ds + gy)).floor() as usize).max(1);
+            let vals = resample(bands, cols);
+            let stepx = w / cols as f32;
+            let stepy = h / rows as f32;
+            let radius = (ds * 0.5).min(stepx * 0.44).min(stepy * 0.44);
+            for (i, v) in vals.iter().enumerate() {
+                let lit = ((v.clamp(0.0, 1.0) * rows as f32).round() as usize).min(rows);
+                let cx = x0 + stepx * (i as f32 + 0.5);
+                for row in 0..rows {
+                    let cy = y0 + h - stepy * (row as f32 + 0.5);
+                    out.push(WavePrim::Dot {
+                        cx,
+                        cy,
+                        r: radius,
+                        alpha: if row < lit { 1.0 } else { 0.12 },
+                    });
+                }
+            }
+        }
+        WaveStyle::Curve => {
+            let steps = ((w / 4.0).ceil() as usize).clamp(48, 360);
+            let sm = th.curve_smoothing.clamp(0, 100) as f32 / 100.0;
+            let stroke = (th.bar_width.clamp(2, 24) as f32 * 0.5).clamp(1.2, 8.0);
+            let mut prev: (Option<(f32, f32)>, Option<(f32, f32)>) = (None, None);
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let v = curve_sample(bands, t, sm);
+                let half = (v * max_amp * h * 0.46).max(0.0);
+                let x = x0 + w * t;
+                let yt = mid - half;
+                let yb = mid + half;
+                if let Some((px, py)) = prev.0 {
+                    out.push(WavePrim::Line {
+                        x1: px,
+                        y1: py,
+                        x2: x,
+                        y2: yt,
+                        w: stroke,
+                        alpha: 1.0,
+                    });
+                }
+                if let Some((px, py)) = prev.1 {
+                    out.push(WavePrim::Line {
+                        x1: px,
+                        y1: py,
+                        x2: x,
+                        y2: yb,
+                        w: stroke,
+                        alpha: 1.0,
+                    });
+                }
+                prev = (Some((x, yt)), Some((x, yb)));
+            }
+        }
+        WaveStyle::Dual => {
+            let steps = ((w / 4.0).ceil() as usize).clamp(48, 360);
+            let sm = th.curve_smoothing.clamp(0, 100) as f32 / 100.0;
+            let base_stroke = (th.bar_width.clamp(2, 24) as f32 * 0.5).clamp(1.2, 8.0);
+            let rev: Vec<f32> = bands.iter().rev().copied().collect();
+            for layer in 0..2 {
+                let (vals, amp, stroke, alpha) = if layer == 0 {
+                    (bands, 1.0, base_stroke, 1.0)
+                } else {
+                    (rev.as_slice(), 0.62, base_stroke * 0.72, 0.45)
+                };
+                let mut prev: (Option<(f32, f32)>, Option<(f32, f32)>) = (None, None);
+                for i in 0..=steps {
+                    let t = i as f32 / steps as f32;
+                    let v =
+                        curve_sample(vals, t, (sm * (1.0 - layer as f32 * 0.25)).clamp(0.0, 1.0));
+                    let half = (v * max_amp * h * 0.46 * amp).max(0.0);
+                    let x = x0 + w * t;
+                    let yt = mid - half;
+                    let yb = mid + half;
+                    if let Some((px, py)) = prev.0 {
+                        out.push(WavePrim::Line {
+                            x1: px,
+                            y1: py,
+                            x2: x,
+                            y2: yt,
+                            w: stroke,
+                            alpha,
+                        });
+                    }
+                    if let Some((px, py)) = prev.1 {
+                        out.push(WavePrim::Line {
+                            x1: px,
+                            y1: py,
+                            x2: x,
+                            y2: yb,
+                            w: stroke,
+                            alpha,
+                        });
+                    }
+                    prev = (Some((x, yt)), Some((x, yb)));
+                }
+            }
+        }
+        WaveStyle::Ring => {
+            let cx = x0 + w * 0.5;
+            let cy = y0 + h * 0.5;
+            let rmax = (w.min(h) * 0.5).max(1.0);
+            let inner = rmax * (th.ring_inner.clamp(25, 85) as f32 / 100.0);
+            let max_len = (rmax - inner).max(1.0) * max_amp;
+            let n = bands.len().max(1);
+            for (i, v) in bands.iter().enumerate() {
+                let len = max_len * v.clamp(0.0, 1.0);
+                if len < 0.25 {
+                    continue;
+                }
+                let ang =
+                    -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / n as f32;
+                let (sn, cs) = ang.sin_cos();
+                out.push(WavePrim::Line {
+                    x1: cx + cs * inner,
+                    y1: cy + sn * inner,
+                    x2: cx + cs * (inner + len),
+                    y2: cy + sn * (inner + len),
+                    w: th.ring_line.clamp(1, 12) as f32,
+                    alpha: 1.0,
+                });
+            }
+        }
+    }
+    out
+}
+
+unsafe fn paint_wave_prim(
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
+    p: &WavePrim,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1LinearGradientBrush,
+    expand: f32,
+    alpha_mul: f32,
+) {
+    use windows::Win32::Graphics::Direct2D::*;
+    match *p {
+        WavePrim::Bar {
+            x,
+            y,
+            w,
+            h,
+            r,
+            alpha,
+        } => {
+            brush.SetOpacity((alpha * alpha_mul).clamp(0.0, 1.0));
+            let e = expand;
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x - e,
+                    top: y - e,
+                    right: x + w + e,
+                    bottom: y + h + e,
+                },
+                radiusX: (r + e).min((w + 2.0 * e) * 0.5),
+                radiusY: (r + e).min((h + 2.0 * e) * 0.5),
+            };
+            dc.FillRoundedRectangle(&rr, brush);
+        }
+        WavePrim::Dot { cx, cy, r, alpha } => {
+            brush.SetOpacity((alpha * alpha_mul).clamp(0.0, 1.0));
+            let e = expand;
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: windows_numerics::Vector2 { X: cx, Y: cy },
+                    radiusX: r + e,
+                    radiusY: r + e,
+                },
+                brush,
+            );
+        }
+        WavePrim::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            w,
+            alpha,
+        } => {
+            brush.SetOpacity((alpha * alpha_mul).clamp(0.0, 1.0));
+            dc.DrawLine(
+                windows_numerics::Vector2 { X: x1, Y: y1 },
+                windows_numerics::Vector2 { X: x2, Y: y2 },
+                brush,
+                w + expand * 2.0,
+                None,
+            );
+        }
+    }
+}
+
 impl Clock {
     fn lifecycle(&self) -> WidgetLifecycle {
         if !self.enabled {
@@ -498,6 +1001,17 @@ impl Clock {
         t.bar_width = t.bar_width.clamp(2, 24);
         t.bar_gap = t.bar_gap.clamp(0, 24);
         t.bar_radius = t.bar_radius.clamp(0, 12);
+        t.gradient_angle = ((t.gradient_angle % 360) + 360) % 360;
+        t.wave_opacity = t.wave_opacity.clamp(0, 100);
+        t.max_amplitude = t.max_amplitude.clamp(20, 100);
+        t.dot_size = t.dot_size.clamp(2, 16);
+        t.dot_gap_y = t.dot_gap_y.clamp(1, 24);
+        t.curve_smoothing = t.curve_smoothing.clamp(0, 100);
+        t.ring_inner = t.ring_inner.clamp(25, 85);
+        t.ring_line = t.ring_line.clamp(1, 12);
+        t.sensitivity = t.sensitivity.clamp(40, 250);
+        t.smoothing = t.smoothing.clamp(0, 100);
+        t.falloff = t.falloff.clamp(0, 100);
         if t.font.trim().is_empty() {
             t.font = WidgetTheme::default().font;
         }
@@ -779,7 +1293,6 @@ impl Clock {
         h: f32,
     ) -> windows::core::Result<()> {
         use windows::Win32::Graphics::Direct2D::*;
-        use windows_numerics::Vector2;
         let dc = &r.context;
         let th = &self.theme;
         let rect = |left, top, right, bottom| D2D_RECT_F {
@@ -795,9 +1308,14 @@ impl Clock {
         let right = w - inset - 4.0;
         let area_w = (right - left).max(1.0);
         let area_h = (bottom - top).max(1.0);
-        let levels = audio::snapshot();
+        let area = rect(left, top, right, bottom);
+        let bands = wave_spectrum(self, self.id);
+        let prims = wave_primitives(th, &bands, left, top, area_w, area_h);
+        let color_a = th.color_a;
         let color_b = if th.gradient { th.color_b } else { th.color_a };
-        let brush = wave_brush(dc, th.color_a, color_b, rect(left, top, right, bottom))?;
+        let alpha = th.wave_opacity.clamp(0, 100) as f32 / 100.0;
+        let angle = th.gradient_angle as f32;
+        let brush = wave_brush(dc, color_a, color_b, area, alpha, angle)?;
         let accent = dc.CreateSolidColorBrush(&theme::brush_color(th.accent, 1.0), None)?;
         let ink = dc.CreateSolidColorBrush(&theme::brush_color(th.text, 1.0), None)?;
         let opacity = th.opacity.clamp(0, 100) as f32 / 100.0;
@@ -813,70 +1331,16 @@ impl Clock {
             };
             dc.FillRoundedRectangle(&background, &bg);
         }
-        let bar_w = th.bar_width.clamp(2, 24) as f32;
-        let gap = th.bar_gap.clamp(0, 24) as f32;
-        let count = (((area_w + gap) / (bar_w + gap)).floor() as usize)
-            .max(1)
-            .min(levels.len().max(1));
-        let values = &levels[levels.len().saturating_sub(count)..];
-        let amount = |v: f32| (v.clamp(0.0, 1.0) * 1.5).min(1.0).sqrt();
-        let mid = (top + bottom) * 0.5;
-        let step = area_w / count as f32;
-        let draw_w = bar_w.min((step - gap).max(1.0)).max(1.0);
-        let radius = (th.bar_radius.clamp(0, 12) as f32)
-            .min(draw_w * 0.5)
-            .min(area_h * 0.5);
-        match th.wave {
-            WaveStyle::Mirror | WaveStyle::Bars => {
-                for (i, value) in values.iter().enumerate() {
-                    let a = amount(*value);
-                    let x = left + step * (i as f32 + 0.5) - draw_w * 0.5;
-                    let bar = if th.wave == WaveStyle::Mirror {
-                        let half = (area_h * 0.46 * a).max(1.0);
-                        D2D1_ROUNDED_RECT {
-                            rect: rect(x, mid - half, x + draw_w, mid + half),
-                            radiusX: radius,
-                            radiusY: radius,
-                        }
-                    } else {
-                        let height = (area_h * 0.94 * a).max(1.2);
-                        D2D1_ROUNDED_RECT {
-                            rect: rect(x, bottom - height, x + draw_w, bottom),
-                            radiusX: radius,
-                            radiusY: radius,
-                        }
-                    };
-                    dc.FillRoundedRectangle(&bar, &brush);
+        if alpha > 0.0 {
+            if th.glow {
+                let glow_brush =
+                    wave_brush(dc, color_a, color_b, area, (alpha * 0.22).min(1.0), angle)?;
+                for p in &prims {
+                    paint_wave_prim(dc, p, &glow_brush, 2.0, 1.0);
                 }
             }
-            WaveStyle::Curve => {
-                let stroke = (draw_w * 0.55).clamp(1.2, 5.0);
-                let steps = ((area_w / 4.0).ceil() as usize).clamp(32, 400);
-                let amp = area_h * 0.46;
-                let mut prev_top: Option<Vector2> = None;
-                let mut prev_bottom: Option<Vector2> = None;
-                for i in 0..=steps {
-                    let t = i as f32 / steps as f32;
-                    let value = curve_value(values, t);
-                    let half = (amount(value) * amp).max(0.0);
-                    let x = left + area_w * t;
-                    let p_top = Vector2 {
-                        X: x,
-                        Y: mid - half,
-                    };
-                    let p_bottom = Vector2 {
-                        X: x,
-                        Y: mid + half,
-                    };
-                    if let Some(prev) = prev_top {
-                        dc.DrawLine(prev, p_top, &brush, stroke, None);
-                    }
-                    if let Some(prev) = prev_bottom {
-                        dc.DrawLine(prev, p_bottom, &brush, stroke, None);
-                    }
-                    prev_top = Some(p_top);
-                    prev_bottom = Some(p_bottom);
-                }
+            for p in &prims {
+                paint_wave_prim(dc, p, &brush, 0.0, 1.0);
             }
         }
         if editing {
@@ -925,6 +1389,7 @@ struct WidgetManager {
     confirm_delete: bool,
     hover: Option<(i32, i32)>,
     second: Option<u16>,
+    slider_drag: Option<u8>,
 }
 thread_local! {static MANAGER:RefCell<WidgetManager>=Default::default();}
 pub(super) fn load(mut clocks: Vec<Clock>, preset: usize) {
@@ -1145,7 +1610,12 @@ impl WidgetManager {
             .iter()
             .any(|c| matches!(c.kind, WidgetKind::Wave) && self.windows.contains_key(&c.id));
         if wave {
-            SetTimer(Some(self.host), WAVE_TICK, 33, None);
+            SetTimer(
+                Some(self.host),
+                WAVE_TICK,
+                if audio::is_silent() { 50 } else { 16 },
+                None,
+            );
         } else {
             let _ = KillTimer(Some(self.host), WAVE_TICK);
         }
@@ -1198,9 +1668,16 @@ enum WidgetAction {
     TwelveToggle,
     WaveStylePreset(usize),
     PalettePreset(usize),
+    WaveSlider(u8),
     GradientToggle,
     ColorACycle,
     ColorBCycle,
+    EditColorA,
+    EditColorB,
+    GlowToggle,
+    ResetWave,
+    BandPreset(usize),
+    SilencePreset(usize),
     BarWidthMinus,
     BarWidthPlus,
     BarGapMinus,
@@ -1226,6 +1703,8 @@ enum UiStyle {
     Display,
     Toggle,
     Card,
+    Slider,
+    Palette,
 }
 struct UiControl {
     action: WidgetAction,
@@ -1233,6 +1712,9 @@ struct UiControl {
     text: String,
     active: bool,
     swatch: Option<u32>,
+    swatch_b: Option<u32>,
+    value: f32,
+    value_text: String,
     style: UiStyle,
 }
 fn ctl(action: WidgetAction, x: i32, y: i32, w: i32, h: i32, text: &str) -> UiControl {
@@ -1247,6 +1729,9 @@ fn ctl(action: WidgetAction, x: i32, y: i32, w: i32, h: i32, text: &str) -> UiCo
         text: text.to_string(),
         active: false,
         swatch: None,
+        swatch_b: None,
+        value: 0.0,
+        value_text: String::new(),
         style: UiStyle::Button,
     }
 }
@@ -1334,6 +1819,274 @@ fn align_name(align: TextAlign) -> &'static str {
         TextAlign::Right => "右对齐",
     }
 }
+const WS_BAR_WIDTH: u8 = 0;
+const WS_BAR_GAP: u8 = 1;
+const WS_BAR_RADIUS: u8 = 2;
+const WS_MAX_AMP: u8 = 3;
+const WS_DOT_SIZE: u8 = 4;
+const WS_DOT_GAP_Y: u8 = 5;
+const WS_CURVE_SMOOTH: u8 = 6;
+const WS_RING_INNER: u8 = 7;
+const WS_RING_LINE: u8 = 8;
+const WS_OPACITY: u8 = 9;
+const WS_ANGLE: u8 = 10;
+const WS_SENSITIVITY: u8 = 11;
+const WS_SMOOTHING: u8 = 12;
+const WS_FALLOFF: u8 = 13;
+const SLIDER_LABEL_W: i32 = 168;
+const SLIDER_VALUE_W: i32 = 76;
+fn wave_slider_info(k: u8) -> (&'static str, &'static str, i32, i32) {
+    match k {
+        WS_BAR_WIDTH => ("波形宽度", "DIP", 2, 24),
+        WS_BAR_GAP => ("波形间距", "DIP", 0, 24),
+        WS_BAR_RADIUS => ("圆角半径", "DIP", 0, 12),
+        WS_MAX_AMP => ("最大振幅", "%", 20, 100),
+        WS_DOT_SIZE => ("圆点大小", "DIP", 2, 14),
+        WS_DOT_GAP_Y => ("垂直间距", "DIP", 1, 20),
+        WS_CURVE_SMOOTH => ("曲线平滑", "%", 0, 100),
+        WS_RING_INNER => ("内圈半径", "%", 25, 85),
+        WS_RING_LINE => ("线条宽度", "DIP", 1, 12),
+        WS_OPACITY => ("整体不透明度", "%", 0, 100),
+        WS_ANGLE => ("渐变方向", "°", 0, 345),
+        WS_SENSITIVITY => ("灵敏度", "%", 40, 250),
+        WS_SMOOTHING => ("平滑程度", "%", 0, 100),
+        WS_FALLOFF => ("回落速度", "%", 0, 100),
+        _ => ("", "", 0, 1),
+    }
+}
+fn wave_slider_get(th: &WidgetTheme, k: u8) -> i32 {
+    match k {
+        WS_BAR_WIDTH => th.bar_width,
+        WS_BAR_GAP => th.bar_gap,
+        WS_BAR_RADIUS => th.bar_radius,
+        WS_MAX_AMP => th.max_amplitude,
+        WS_DOT_SIZE => th.dot_size,
+        WS_DOT_GAP_Y => th.dot_gap_y,
+        WS_CURVE_SMOOTH => th.curve_smoothing,
+        WS_RING_INNER => th.ring_inner,
+        WS_RING_LINE => th.ring_line,
+        WS_OPACITY => th.wave_opacity,
+        WS_ANGLE => th.gradient_angle,
+        WS_SENSITIVITY => th.sensitivity,
+        WS_SMOOTHING => th.smoothing,
+        WS_FALLOFF => th.falloff,
+        _ => 0,
+    }
+}
+fn set_wave_slider(th: &mut WidgetTheme, k: u8, frac: f32) {
+    let (_, _, a, b) = wave_slider_info(k);
+    let v = a + (((b - a) as f32) * frac.clamp(0.0, 1.0)).round() as i32;
+    match k {
+        WS_BAR_WIDTH => th.bar_width = v,
+        WS_BAR_GAP => th.bar_gap = v,
+        WS_BAR_RADIUS => th.bar_radius = v,
+        WS_MAX_AMP => th.max_amplitude = v,
+        WS_DOT_SIZE => th.dot_size = v,
+        WS_DOT_GAP_Y => th.dot_gap_y = v,
+        WS_CURVE_SMOOTH => th.curve_smoothing = v,
+        WS_RING_INNER => th.ring_inner = v,
+        WS_RING_LINE => th.ring_line = v,
+        WS_OPACITY => th.wave_opacity = v,
+        WS_ANGLE => th.gradient_angle = v % 360,
+        WS_SENSITIVITY => th.sensitivity = v,
+        WS_SMOOTHING => th.smoothing = v,
+        WS_FALLOFF => th.falloff = v,
+        _ => {}
+    }
+}
+fn wave_slider_fraction(rect: &RECT, x: i32) -> f32 {
+    let left = rect.left + SLIDER_LABEL_W;
+    let right = (rect.right - SLIDER_VALUE_W).max(left + 1);
+    ((x - left) as f32 / (right - left) as f32).clamp(0.0, 1.0)
+}
+fn add_wave_slider(v: &mut Vec<UiControl>, th: &WidgetTheme, k: u8, y: i32, width: i32) {
+    let (label, unit, min, max) = wave_slider_info(k);
+    let cur = wave_slider_get(th, k);
+    let mut q = ctl(WidgetAction::WaveSlider(k), 0, y, width, 26, label);
+    q.style = UiStyle::Slider;
+    q.value = ((cur - min) as f32 / (max - min).max(1) as f32).clamp(0.0, 1.0);
+    q.value_text = format!("{} {}", cur, unit);
+    v.push(q);
+}
+fn push_wave_controls(v: &mut Vec<UiControl>, m: &WidgetManager, c: &Clock, width: i32, gap: i32) {
+    let tab = m.tab.min(2);
+    let tabs = ["样式", "配色", "动态"];
+    let tw = (width - 2 * gap) / 3;
+    for (i, name) in tabs.iter().enumerate() {
+        let mut t = ctl(
+            WidgetAction::Tab(i),
+            i as i32 * (tw + gap),
+            302,
+            tw,
+            32,
+            name,
+        );
+        t.active = tab == i;
+        v.push(t);
+    }
+    let th = &c.theme;
+    match tab {
+        0 => {
+            let cw = (width - 2 * gap) / 3;
+            let ch = 62;
+            for (i, st) in WAVE_STYLES.iter().enumerate() {
+                let col = (i % 3) as i32;
+                let row = (i / 3) as i32;
+                let mut q = ctl(
+                    WidgetAction::WaveStylePreset(i),
+                    col * (cw + gap),
+                    346 + row * (ch + 8),
+                    cw,
+                    ch,
+                    wave_style_name(*st),
+                );
+                q.style = UiStyle::Card;
+                q.active = th.wave == *st;
+                v.push(q);
+            }
+            let sy = 346 + 2 * (ch + 8) + 4;
+            let keys: &[u8] = match th.wave {
+                WaveStyle::Mirror | WaveStyle::Bars | WaveStyle::Dual => {
+                    &[WS_BAR_WIDTH, WS_BAR_GAP, WS_BAR_RADIUS, WS_MAX_AMP]
+                }
+                WaveStyle::Dots => &[WS_DOT_SIZE, WS_BAR_GAP, WS_DOT_GAP_Y, WS_MAX_AMP],
+                WaveStyle::Curve => &[WS_BAR_WIDTH, WS_CURVE_SMOOTH, WS_MAX_AMP],
+                WaveStyle::Ring => &[WS_RING_INNER, WS_RING_LINE, WS_MAX_AMP],
+            };
+            for (row, k) in keys.iter().enumerate() {
+                add_wave_slider(v, th, *k, sy + row as i32 * 30, width);
+            }
+        }
+        1 => {
+            let cols: usize = 5;
+            let cw = (width - (cols as i32 - 1) * 6) / cols as i32;
+            let ch = 44;
+            for (i, p) in WAVE_PALETTES.iter().enumerate() {
+                let col = (i % cols) as i32;
+                let row = (i / cols) as i32;
+                let (a, b) = wave_palette_colors(*p);
+                let mut q = ctl(
+                    WidgetAction::PalettePreset(i),
+                    col * (cw + 6),
+                    346 + row * (ch + 6),
+                    cw,
+                    ch,
+                    wave_palette_name(*p),
+                );
+                q.style = UiStyle::Palette;
+                q.swatch = Some(a);
+                q.swatch_b = Some(b);
+                q.active = th.palette == *p;
+                v.push(q);
+            }
+            let y = 346 + 3 * (ch + 6) + 4;
+            let n = if th.gradient { 4 } else { 3 };
+            let bw = (width - (n - 1) * 6) / n;
+            let mut g = ctl(
+                WidgetAction::GradientToggle,
+                0,
+                y,
+                bw,
+                30,
+                if th.gradient {
+                    "渐变：开"
+                } else {
+                    "渐变：关"
+                },
+            );
+            g.active = th.gradient;
+            v.push(g);
+            let mut gl = ctl(
+                WidgetAction::GlowToggle,
+                bw + 6,
+                y,
+                bw,
+                30,
+                if th.glow {
+                    "发光：开"
+                } else {
+                    "发光：关"
+                },
+            );
+            gl.active = th.glow;
+            v.push(gl);
+            let mut a = ctl(WidgetAction::EditColorA, 2 * (bw + 6), y, bw, 30, "起始色");
+            a.swatch = Some(th.color_a);
+            v.push(a);
+            if th.gradient {
+                let mut b = ctl(WidgetAction::EditColorB, 3 * (bw + 6), y, bw, 30, "结束色");
+                b.swatch = Some(th.color_b);
+                v.push(b);
+            }
+            add_wave_slider(v, th, WS_OPACITY, y + 38, width);
+            if th.gradient {
+                add_wave_slider(v, th, WS_ANGLE, y + 68, width);
+            }
+        }
+        _ => {
+            add_wave_slider(v, th, WS_SENSITIVITY, 346, width);
+            add_wave_slider(v, th, WS_SMOOTHING, 376, width);
+            add_wave_slider(v, th, WS_FALLOFF, 406, width);
+            v.push(display(0, 438, width, 22, "频段范围"));
+            let bands = [WaveBand::Full, WaveBand::Low, WaveBand::Mid, WaveBand::High];
+            let bw = (width - 3 * 6) / 4;
+            for (i, band) in bands.iter().enumerate() {
+                let mut q = ctl(
+                    WidgetAction::BandPreset(i),
+                    i as i32 * (bw + 6),
+                    462,
+                    bw,
+                    30,
+                    wave_band_name(*band),
+                );
+                q.active = th.band == *band;
+                v.push(q);
+            }
+            v.push(display(0, 498, width, 22, "静音状态"));
+            let silences = [
+                SilenceMode::Baseline,
+                SilenceMode::Hidden,
+                SilenceMode::Breath,
+            ];
+            let sw = (width - 2 * 6) / 3;
+            for (i, mode) in silences.iter().enumerate() {
+                let mut q = ctl(
+                    WidgetAction::SilencePreset(i),
+                    i as i32 * (sw + 6),
+                    522,
+                    sw,
+                    30,
+                    silence_name(*mode),
+                );
+                q.active = th.silence == *mode;
+                v.push(q);
+            }
+            v.push(display(
+                0,
+                558,
+                width,
+                34,
+                "灵敏度改变能量响应；平滑程度减少抖动，回落速度越高回落越快。呼吸效果仅用于静音装饰。",
+            ));
+        }
+    }
+    v.push(ctl(
+        WidgetAction::ResetWave,
+        width - 120,
+        618,
+        120,
+        30,
+        "恢复默认设置",
+    ));
+    v.push(display(
+        0,
+        618,
+        width - 128,
+        30,
+        "实时应用中 · 位置/缩放请在组件列表点「编辑布局」",
+    ));
+}
+
 fn widget_controls(m: &WidgetManager, width: i32) -> Vec<UiControl> {
     let mut v = Vec::new();
     let gap = 8;
@@ -1350,6 +2103,10 @@ fn widget_controls(m: &WidgetManager, width: i32) -> Vec<UiControl> {
     }
     if let Some(c) = m.clocks.iter().find(|c| Some(c.id) == m.selected) {
         v.push(ctl(WidgetAction::Back, 0, 88, 72, 30, "← 返回"));
+        if c.kind == WidgetKind::Wave {
+            push_wave_controls(&mut v, m, c, width, gap);
+            return v;
+        }
         let tab_names = [
             "外观",
             match c.kind {
@@ -1717,6 +2474,20 @@ fn widget_controls(m: &WidgetManager, width: i32) -> Vec<UiControl> {
         }
         return v;
     }
+    let mut edit_layout = ctl(
+        WidgetAction::ToggleEditing,
+        width - 250,
+        88,
+        118,
+        32,
+        if m.editing {
+            "退出布局编辑"
+        } else {
+            "编辑布局"
+        },
+    );
+    edit_layout.active = m.editing;
+    v.push(edit_layout);
     let mut add = ctl(
         WidgetAction::OpenPicker,
         width - 124,
@@ -1895,88 +2666,138 @@ unsafe fn draw_clock_preview(dc: HDC, area: RECT, c: &Clock, backdrop: u32) {
         );
     }
 }
-unsafe fn draw_wave_preview(dc: HDC, area: RECT, c: &Clock, backdrop: u32) {
-    let w = area.right - area.left;
-    let h = area.bottom - area.top;
-    if w <= 0 || h <= 0 {
-        return;
+unsafe fn gdi_rounded_fill(dc: HDC, rect: RECT, color: u32, diameter: i32) {
+    if diameter <= 1 {
+        let brush = CreateSolidBrush(COLORREF(color));
+        FillRect(dc, &rect, brush);
+        let _ = DeleteObject(brush.into());
+    } else {
+        manager::rounded_fill(dc, rect, color, diameter);
     }
-    let th = &c.theme;
-    if th.opacity > 0 {
-        let col = theme::mix(backdrop, th.bg, th.opacity as f32 / 100.0);
-        manager::rounded_fill(dc, area, col, 8);
-    }
-    let levels = audio::snapshot();
-    let count = ((w / 9).max(8) as usize).min(64);
-    let values = &levels[levels.len().saturating_sub(count)..];
-    let ca = th.color_a;
-    let cb = if th.gradient { th.color_b } else { th.color_a };
-    let amount = |v: f32| (v.clamp(0.0, 1.0) * 1.5).min(1.0).sqrt();
-    let mid = area.top + h / 2;
-    match th.wave {
-        WaveStyle::Mirror | WaveStyle::Bars => {
-            let step = w as f32 / count as f32;
-            let bw = (step * 0.55).max(1.0);
-            for (i, value) in values.iter().enumerate() {
-                let color = theme::mix(ca, cb, i as f32 / (count - 1).max(1) as f32);
-                let x = area.left as f32 + step * (i as f32 + 0.5);
-                let (top, bottom) = if th.wave == WaveStyle::Mirror {
-                    let half = (h as f32 * 0.44 * amount(*value)).max(1.0);
-                    (mid as f32 - half, mid as f32 + half)
-                } else {
-                    let bh = (h as f32 * 0.9 * amount(*value)).max(1.0);
-                    (area.bottom as f32 - bh, area.bottom as f32)
-                };
-                manager::rounded_fill(
-                    dc,
-                    RECT {
-                        left: (x - bw * 0.5) as i32,
-                        top: top as i32,
-                        right: (x + bw * 0.5) as i32,
-                        bottom: bottom as i32,
-                    },
-                    color,
-                    (bw * 0.5).max(1.0) as i32,
-                );
-            }
-        }
-        WaveStyle::Curve => {
-            let color = if th.gradient {
-                theme::mix(ca, cb, 0.5)
-            } else {
-                ca
+}
+unsafe fn gdi_wave_prim(dc: HDC, p: &WavePrim, color: u32, expand: f32) {
+    match *p {
+        WavePrim::Bar { x, y, w, h, r, .. } => {
+            let e = expand.max(0.0);
+            let rect = RECT {
+                left: (x - e).floor() as i32,
+                top: (y - e).floor() as i32,
+                right: (x + w + e).ceil() as i32,
+                bottom: (y + h + e).ceil() as i32,
             };
-            let pen = CreatePen(PS_SOLID, 2, COLORREF(color));
+            gdi_rounded_fill(dc, rect, color, ((r + e) * 2.0).round() as i32);
+        }
+        WavePrim::Dot { cx, cy, r, .. } => {
+            let rr = r + expand.max(0.0);
+            gdi_rounded_fill(
+                dc,
+                RECT {
+                    left: (cx - rr).floor() as i32,
+                    top: (cy - rr).floor() as i32,
+                    right: (cx + rr).ceil() as i32,
+                    bottom: (cy + rr).ceil() as i32,
+                },
+                color,
+                (rr * 2.0).round() as i32,
+            );
+        }
+        WavePrim::Line {
+            x1, y1, x2, y2, w, ..
+        } => {
+            let pen = CreatePen(
+                PS_SOLID,
+                ((w + expand * 2.0).round() as i32).max(1),
+                COLORREF(color),
+            );
             if pen.is_invalid() {
                 return;
             }
             let old = SelectObject(dc, pen.into());
-            let steps = 48;
-            let mut prev_top: Option<(i32, i32)> = None;
-            let mut prev_bottom: Option<(i32, i32)> = None;
-            for i in 0..=steps {
-                let t = i as f32 / steps as f32;
-                let value = curve_value(values, t);
-                let half = (amount(value) * h as f32 * 0.44).max(0.0).round() as i32;
-                let x = area.left + (w as f32 * t).round() as i32;
-                let yt = mid - half;
-                let yb = mid + half;
-                if let Some((px, py)) = prev_top {
-                    let _ = MoveToEx(dc, px, py, None);
-                    let _ = LineTo(dc, x, yt);
-                }
-                if let Some((px, py)) = prev_bottom {
-                    let _ = MoveToEx(dc, px, py, None);
-                    let _ = LineTo(dc, x, yb);
-                }
-                prev_top = Some((x, yt));
-                prev_bottom = Some((x, yb));
-            }
+            let _ = MoveToEx(dc, x1.round() as i32, y1.round() as i32, None);
+            let _ = LineTo(dc, x2.round() as i32, y2.round() as i32);
             SelectObject(dc, old);
             let _ = DeleteObject(pen.into());
         }
     }
 }
+
+unsafe fn draw_wave_preview(dc: HDC, area: RECT, c: &Clock, backdrop: u32) {
+    let th = &c.theme;
+    let aw = (area.right - area.left) as f32;
+    let ah = (area.bottom - area.top) as f32;
+    if aw <= 0.0 || ah <= 0.0 {
+        return;
+    }
+    if th.opacity > 0 {
+        let col = theme::mix(backdrop, th.bg, th.opacity as f32 / 100.0);
+        manager::rounded_fill(dc, area, col, 8);
+    }
+    let bands = wave_spectrum(c, (1u64 << 63) | c.id);
+    let ss = (ah / c.layout.height.max(1) as f32).clamp(0.25, 4.0);
+    let mut scaled = th.clone();
+    scaled.bar_width = (th.bar_width as f32 * ss).round().clamp(1.0, 48.0) as i32;
+    scaled.bar_gap = (th.bar_gap as f32 * ss).round().clamp(0.0, 48.0) as i32;
+    scaled.bar_radius = (th.bar_radius as f32 * ss).round().clamp(0.0, 24.0) as i32;
+    scaled.dot_size = (th.dot_size as f32 * ss).round().clamp(1.0, 32.0) as i32;
+    scaled.dot_gap_y = (th.dot_gap_y as f32 * ss).round().clamp(1.0, 40.0) as i32;
+    scaled.ring_line = (th.ring_line as f32 * ss).round().clamp(1.0, 24.0) as i32;
+    let prims = wave_primitives(
+        &scaled,
+        &bands,
+        area.left as f32 + 2.0,
+        area.top as f32 + 2.0,
+        (aw - 4.0).max(1.0),
+        (ah - 4.0).max(1.0),
+    );
+    let (sn, cs) = (th.gradient_angle as f32).to_radians().sin_cos();
+    let cx = (area.left + area.right) as f32 * 0.5;
+    let cy = (area.top + area.bottom) as f32 * 0.5;
+    let half = ((aw * cs.abs() + ah * sn.abs()) * 0.5).max(1.0);
+    let color_for = |px: f32, py: f32, alpha: f32| -> u32 {
+        let t = (((px - cx) * cs + (py - cy) * sn) / (2.0 * half) + 0.5).clamp(0.0, 1.0);
+        let base = if th.gradient {
+            theme::mix(th.color_a, th.color_b, t)
+        } else {
+            th.color_a
+        };
+        theme::mix(backdrop, base, alpha.clamp(0.0, 1.0))
+    };
+    let wop = th.wave_opacity.clamp(0, 100) as f32 / 100.0;
+    if th.glow && wop > 0.0 {
+        for p in &prims {
+            let (px, py) = match *p {
+                WavePrim::Bar { x, y, w, h, .. } => (x + w * 0.5, y + h * 0.5),
+                WavePrim::Dot { cx, cy, .. } => (cx, cy),
+                WavePrim::Line { x1, y1, x2, y2, .. } => ((x1 + x2) * 0.5, (y1 + y2) * 0.5),
+            };
+            let alpha = wop
+                * match *p {
+                    WavePrim::Bar { alpha, .. }
+                    | WavePrim::Dot { alpha, .. }
+                    | WavePrim::Line { alpha, .. } => alpha,
+                };
+            gdi_wave_prim(dc, p, color_for(px, py, alpha * 0.22), 2.0);
+        }
+    }
+    for p in &prims {
+        let (px, py, a) = match *p {
+            WavePrim::Bar {
+                x, y, w, h, alpha, ..
+            } => (x + w * 0.5, y + h * 0.5, alpha),
+            WavePrim::Dot { cx, cy, alpha, .. } => (cx, cy, alpha),
+            WavePrim::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                alpha,
+                ..
+            } => ((x1 + x2) * 0.5, (y1 + y2) * 0.5, alpha),
+        };
+        gdi_wave_prim(dc, p, color_for(px, py, a * wop), 0.0);
+    }
+}
+
 unsafe fn draw_widget_preview(dc: HDC, area: RECT, c: &Clock, backdrop: u32) {
     match c.kind {
         WidgetKind::Clock => draw_clock_preview(dc, area, c, backdrop),
@@ -2243,8 +3064,196 @@ pub(super) unsafe fn paint(dc: HDC, dpi: u32, left: i32, right: i32) {
                             false,
                         );
                     }
+                    WidgetAction::WaveStylePreset(i) => {
+                        let Some(style) = WAVE_STYLES.get(i).copied() else {
+                            continue;
+                        };
+                        let border = if c.active {
+                            p.accent
+                        } else if hovered {
+                            theme::mix(p.bg, p.text, 0.25)
+                        } else {
+                            theme::mix(p.bg, p.text, 0.08)
+                        };
+                        manager::rounded_fill(dc, r, border, px(10));
+                        manager::rounded_fill(
+                            dc,
+                            RECT {
+                                left: r.left + px(1),
+                                top: r.top + px(1),
+                                right: r.right - px(1),
+                                bottom: r.bottom - px(1),
+                            },
+                            p.bg,
+                            px(9),
+                        );
+                        let prev = RECT {
+                            left: r.left + px(5),
+                            top: r.top + px(4),
+                            right: r.right - px(5),
+                            bottom: r.bottom - px(22),
+                        };
+                        if let Some(base) = m.clocks.iter().find(|x| Some(x.id) == m.selected) {
+                            let mut tc = base.clone();
+                            tc.id = 0x7A00 + i as u64;
+                            tc.theme.wave = style;
+                            tc.theme.opacity = 0;
+                            let bg = preview_backdrop(&tc);
+                            manager::rounded_fill(dc, prev, bg, px(5));
+                            draw_wave_preview(
+                                dc,
+                                RECT {
+                                    left: prev.left + px(2),
+                                    top: prev.top + px(2),
+                                    right: prev.right - px(2),
+                                    bottom: prev.bottom - px(2),
+                                },
+                                &tc,
+                                bg,
+                            );
+                        }
+                        manager::label(
+                            dc,
+                            RECT {
+                                left: r.left + px(4),
+                                top: r.bottom - px(21),
+                                right: r.right - px(4),
+                                bottom: r.bottom - px(2),
+                            },
+                            &c.text,
+                            px(12),
+                            if c.active { p.accent } else { p.text },
+                            true,
+                        );
+                    }
                     _ => {}
                 },
+                UiStyle::Palette => {
+                    let a = c.swatch.unwrap_or(0);
+                    let b = c.swatch_b.unwrap_or(a);
+                    let border = if c.active {
+                        p.accent
+                    } else if hovered {
+                        theme::mix(p.bg, p.text, 0.25)
+                    } else {
+                        theme::mix(p.bg, p.text, 0.08)
+                    };
+                    manager::rounded_fill(dc, r, border, px(9));
+                    manager::rounded_fill(
+                        dc,
+                        RECT {
+                            left: r.left + px(1),
+                            top: r.top + px(1),
+                            right: r.right - px(1),
+                            bottom: r.bottom - px(1),
+                        },
+                        p.bg,
+                        px(8),
+                    );
+                    let strip = RECT {
+                        left: r.left + px(5),
+                        top: r.top + px(4),
+                        right: r.right - px(5),
+                        bottom: r.top + px(23),
+                    };
+                    if strip.right > strip.left && strip.bottom > strip.top {
+                        let steps = 14;
+                        for k in 0..steps {
+                            let x0 = strip.left + (strip.right - strip.left) * k / steps;
+                            let x1 = strip.left + (strip.right - strip.left) * (k + 1) / steps;
+                            let t = k as f32 / (steps - 1) as f32;
+                            let color = theme::mix(a, b, t);
+                            let brush = CreateSolidBrush(COLORREF(color));
+                            let rr = RECT {
+                                left: x0,
+                                top: strip.top,
+                                right: x1,
+                                bottom: strip.bottom,
+                            };
+                            FillRect(dc, &rr, brush);
+                            let _ = DeleteObject(brush.into());
+                        }
+                    }
+                    manager::label(
+                        dc,
+                        RECT {
+                            left: r.left + px(4),
+                            top: r.top + px(23),
+                            right: r.right - px(4),
+                            bottom: r.bottom - px(2),
+                        },
+                        &c.text,
+                        px(12),
+                        if c.active { p.accent } else { p.text },
+                        true,
+                    );
+                }
+                UiStyle::Slider => {
+                    manager::label(
+                        dc,
+                        RECT {
+                            left: r.left,
+                            top: r.top,
+                            right: r.left + px(SLIDER_LABEL_W - 10),
+                            bottom: r.bottom,
+                        },
+                        &c.text,
+                        px(13),
+                        p.text,
+                        false,
+                    );
+                    let x1 = r.left + px(SLIDER_LABEL_W);
+                    let x2 = (r.right - px(SLIDER_VALUE_W)).max(x1 + px(8));
+                    let mid = (r.top + r.bottom) / 2;
+                    manager::rounded_fill(
+                        dc,
+                        RECT {
+                            left: x1,
+                            top: mid - px(2),
+                            right: x2,
+                            bottom: mid + px(2),
+                        },
+                        theme::mix(p.bg, p.text, 0.14),
+                        px(4),
+                    );
+                    let kx = x1 + ((x2 - x1) as f32 * c.value.clamp(0.0, 1.0)) as i32;
+                    manager::rounded_fill(
+                        dc,
+                        RECT {
+                            left: x1,
+                            top: mid - px(2),
+                            right: kx.max(x1 + px(2)),
+                            bottom: mid + px(2),
+                        },
+                        p.accent,
+                        px(4),
+                    );
+                    let kr = px(6);
+                    manager::rounded_fill(
+                        dc,
+                        RECT {
+                            left: kx - kr,
+                            top: mid - kr,
+                            right: kx + kr,
+                            bottom: mid + kr,
+                        },
+                        if hovered { p.accent } else { p.text },
+                        kr * 2,
+                    );
+                    manager::label(
+                        dc,
+                        RECT {
+                            left: x2 + px(2),
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                        },
+                        &c.value_text,
+                        px(12),
+                        p.muted,
+                        true,
+                    );
+                }
                 UiStyle::Button => {
                     manager::rounded_fill(
                         dc,
@@ -2339,9 +3348,9 @@ pub(super) unsafe fn paint(dc: HDC, dpi: u32, left: i32, right: i32) {
             );
             let pr = RECT {
                 left: left,
-                top: px(128),
+                top: px(if c.kind == WidgetKind::Wave { 122 } else { 128 }),
                 right: left + px(width),
-                bottom: px(236),
+                bottom: px(if c.kind == WidgetKind::Wave { 292 } else { 236 }),
             };
             let bg = preview_backdrop(c);
             manager::rounded_fill(dc, pr, bg, px(14));
@@ -2416,6 +3425,7 @@ unsafe fn page_width() -> i32 {
 }
 pub(super) unsafe fn click(x: i32, y: i32) {
     let width = page_width();
+    let mut want_color: Option<bool> = None;
     MANAGER.with_borrow_mut(|m| {
         let hit = widget_controls(m, width)
             .into_iter()
@@ -2485,6 +3495,17 @@ pub(super) unsafe fn click(x: i32, y: i32) {
                 m.tab = i.min(2);
                 m.confirm_delete = false;
             }
+            WidgetAction::WaveSlider(k) => {
+                let frac = wave_slider_fraction(&hit.rect, x);
+                let selected = m.selected;
+                if let Some(c) = m.clocks.iter_mut().find(|c| Some(c.id) == selected) {
+                    set_wave_slider(&mut c.theme, k, frac);
+                }
+                m.slider_drag = Some(k);
+                let _ = SetCapture(manager::window());
+            }
+            WidgetAction::EditColorA => want_color = Some(false),
+            WidgetAction::EditColorB => want_color = Some(true),
             WidgetAction::DeleteAsk => {
                 m.confirm_delete = true;
             }
@@ -2563,19 +3584,13 @@ pub(super) unsafe fn click(x: i32, y: i32) {
                     WidgetAction::WeekdayToggle => c.weekday = !c.weekday,
                     WidgetAction::TwelveToggle => c.twelve = !c.twelve,
                     WidgetAction::WaveStylePreset(i) => {
-                        c.theme.wave = match i {
-                            0 => WaveStyle::Mirror,
-                            1 => WaveStyle::Bars,
-                            _ => WaveStyle::Curve,
-                        };
+                        if let Some(st) = WAVE_STYLES.get(i) {
+                            c.theme.wave = *st;
+                        }
                     }
                     WidgetAction::PalettePreset(i) => {
-                        c.theme.palette = match i {
-                            0 => WavePalette::BluePurple,
-                            1 => WavePalette::CyanBlue,
-                            2 => WavePalette::White,
-                            _ => WavePalette::Custom,
-                        };
+                        c.theme.palette =
+                            WAVE_PALETTES.get(i).copied().unwrap_or(WavePalette::Custom);
                         if c.theme.palette != WavePalette::Custom {
                             let (a, b) = wave_palette_colors(c.theme.palette);
                             c.theme.color_a = a;
@@ -2583,6 +3598,25 @@ pub(super) unsafe fn click(x: i32, y: i32) {
                         }
                     }
                     WidgetAction::GradientToggle => c.theme.gradient = !c.theme.gradient,
+                    WidgetAction::GlowToggle => c.theme.glow = !c.theme.glow,
+                    WidgetAction::ResetWave => {
+                        c.theme = WidgetTheme::default();
+                    }
+                    WidgetAction::BandPreset(i) => {
+                        c.theme.band = match i {
+                            1 => WaveBand::Low,
+                            2 => WaveBand::Mid,
+                            3 => WaveBand::High,
+                            _ => WaveBand::Full,
+                        };
+                    }
+                    WidgetAction::SilencePreset(i) => {
+                        c.theme.silence = match i {
+                            1 => SilenceMode::Hidden,
+                            2 => SilenceMode::Breath,
+                            _ => SilenceMode::Baseline,
+                        };
+                    }
                     WidgetAction::ColorACycle => {
                         c.theme.color_a = next_swatch(c.theme.color_a, &WAVE_SWATCHES);
                         c.theme.palette = WavePalette::Custom;
@@ -2626,6 +3660,40 @@ pub(super) unsafe fn click(x: i32, y: i32) {
         m.hover = None;
         m.changed();
     });
+    if let Some(is_b) = want_color {
+        let picked = MANAGER.with_borrow(|m| {
+            m.clocks.iter().find(|c| Some(c.id) == m.selected).map(|c| {
+                (
+                    (if is_b {
+                        c.theme.color_b
+                    } else {
+                        c.theme.color_a
+                    }),
+                    c.theme.wave_opacity,
+                )
+            })
+        });
+        if let Some((color, alpha)) = picked {
+            if let Some((color, alpha)) = super::color_picker::pick_color(
+                manager::window(),
+                color,
+                alpha.clamp(0, 100) as u32,
+            ) {
+                MANAGER.with_borrow_mut(|m| {
+                    if let Some(c) = m.clocks.iter_mut().find(|c| Some(c.id) == m.selected) {
+                        if is_b {
+                            c.theme.color_b = color;
+                        } else {
+                            c.theme.color_a = color;
+                        }
+                        c.theme.palette = WavePalette::Custom;
+                        c.theme.wave_opacity = (alpha as f32 * 100.0 / 255.0).round() as i32;
+                        m.changed();
+                    }
+                });
+            }
+        }
+    }
 }
 pub(super) unsafe fn hover(x: i32, y: i32) {
     MANAGER.with_borrow_mut(|m| {
@@ -2635,7 +3703,31 @@ pub(super) unsafe fn hover(x: i32, y: i32) {
         }
     });
 }
-pub(super) unsafe fn parameter(_x: i32, _finish: bool) {}
+pub(super) unsafe fn parameter(x: i32, finish: bool) {
+    let width = page_width();
+    MANAGER.with_borrow_mut(|m| {
+        let Some(k) = m.slider_drag else {
+            return;
+        };
+        if finish {
+            m.slider_drag = None;
+            return;
+        }
+        let rect = widget_controls(m, width)
+            .into_iter()
+            .find(|c| matches!(c.action, WidgetAction::WaveSlider(kk) if kk == k))
+            .map(|c| c.rect);
+        if let Some(rect) = rect {
+            let frac = wave_slider_fraction(&rect, x);
+            let selected = m.selected;
+            if let Some(c) = m.clocks.iter_mut().find(|c| Some(c.id) == selected) {
+                set_wave_slider(&mut c.theme, k, frac);
+            }
+            m.hover = None;
+            m.changed();
+        }
+    });
+}
 pub(super) unsafe fn scroll(up: bool) {
     MANAGER.with_borrow_mut(|m| {
         if m.selected.is_some() || m.picker {
@@ -2745,9 +3837,6 @@ pub(super) unsafe fn event(
     if msg == WM_TIMER && w.0 == WAVE_TICK {
         MANAGER.with_borrow_mut(|m| {
             let levels = audio::snapshot();
-            if m.wave_levels == levels {
-                return;
-            }
             m.wave_levels = levels;
             for c in &m.clocks {
                 if !matches!(c.kind, WidgetKind::Wave) {
@@ -2765,6 +3854,12 @@ pub(super) unsafe fn event(
             if m.page {
                 let _ = InvalidateRect(Some(manager::window()), None, true);
             }
+            SetTimer(
+                Some(m.host),
+                WAVE_TICK,
+                if audio::is_silent() { 50 } else { 16 },
+                None,
+            );
         });
         return true;
     }

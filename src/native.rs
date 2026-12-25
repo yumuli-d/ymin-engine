@@ -60,6 +60,8 @@ use windows::core::{Interface, PCWSTR};
 
 #[path = "audio.rs"]
 mod audio;
+#[path = "color_picker.rs"]
+mod color_picker;
 #[path = "config.rs"]
 mod config;
 #[path = "manager.rs"]
