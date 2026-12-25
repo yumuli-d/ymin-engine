@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -66,6 +66,8 @@ mod config;
 mod manager;
 #[path = "menu.rs"]
 mod menu;
+#[path = "dock_placement.rs"]
+mod placement;
 #[path = "running.rs"]
 mod running;
 #[path = "theme.rs"]
@@ -121,8 +123,26 @@ const WINDOW_WIDTH: i32 = 1080;
 const WINDOW_HEIGHT: i32 = 114;
 const BASE_TOP: f32 = 46.0;
 const BASE_BOTTOM: f32 = 106.0;
+#[derive(Clone, Copy)]
+struct DockMetrics {
+    icon: f32,
+    gap: f32,
+    padding: f32,
+}
+thread_local! {
+    static DOCK_METRICS: std::cell::Cell<DockMetrics> = const {
+        std::cell::Cell::new(DockMetrics {
+            icon: 40.0,
+            gap: 20.0,
+            padding: 12.0,
+        })
+    };
+}
+fn metrics() -> DockMetrics {
+    DOCK_METRICS.with(|m| m.get())
+}
 fn padding() -> f32 {
-    theme::STYLE.get().padding as f32
+    metrics().padding
 }
 
 const TRAY_CALLBACK: u32 = WM_APP + 21;
@@ -158,6 +178,186 @@ struct Preferences {
     hide_icons_on_start: bool,
     #[serde(default)]
     style: theme::Style,
+    #[serde(default)]
+    hover: HoverConfig,
+    #[serde(default)]
+    tooltip: TooltipConfig,
+    #[serde(default)]
+    placement: Option<DockPlacement>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+enum HoverPreset {
+    Off,
+    GrowOnly,
+    #[default]
+    Light,
+    Strong,
+    Custom,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct HoverConfig {
+    preset: HoverPreset,
+    grow: f32,
+    lift: f32,
+    enter_ms: u32,
+    exit_ms: u32,
+}
+
+impl Default for HoverConfig {
+    fn default() -> Self {
+        Self {
+            preset: HoverPreset::Light,
+            grow: 0.15,
+            lift: 6.0,
+            enter_ms: 150,
+            exit_ms: 200,
+        }
+    }
+}
+
+impl HoverConfig {
+    fn preset_values(preset: HoverPreset) -> Option<(f32, f32)> {
+        match preset {
+            HoverPreset::Off => Some((0.0, 0.0)),
+            HoverPreset::GrowOnly => Some((0.15, 0.0)),
+            HoverPreset::Light => Some((0.15, 6.0)),
+            HoverPreset::Strong => Some((0.25, 12.0)),
+            HoverPreset::Custom => None,
+        }
+    }
+
+    fn set_preset(&mut self, preset: HoverPreset) {
+        if let Some((grow, lift)) = Self::preset_values(preset) {
+            self.preset = preset;
+            self.grow = grow;
+            self.lift = lift;
+        } else {
+            self.preset = HoverPreset::Custom;
+        }
+    }
+
+    fn validate(&mut self) {
+        if let Some((grow, lift)) = Self::preset_values(self.preset) {
+            self.grow = grow;
+            self.lift = lift;
+        }
+        self.grow = if self.grow.is_finite() {
+            self.grow.clamp(0.0, 0.35)
+        } else {
+            0.15
+        };
+        self.lift = if self.lift.is_finite() {
+            self.lift.clamp(0.0, 16.0)
+        } else {
+            6.0
+        };
+        self.enter_ms = self.enter_ms.clamp(20, 1000);
+        self.exit_ms = self.exit_ms.clamp(20, 1500);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct TooltipConfig {
+    enabled: bool,
+    delay_ms: u32,
+    max_width: i32,
+}
+
+impl Default for TooltipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            delay_ms: 180,
+            max_width: 360,
+        }
+    }
+}
+
+impl TooltipConfig {
+    fn validate(&mut self) {
+        self.delay_ms = self.delay_ms.min(2000);
+        self.max_width = self.max_width.clamp(120, 800);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum HorizontalAnchor {
+    Left,
+    Center,
+    Right,
+    Free,
+}
+
+impl Default for HorizontalAnchor {
+    fn default() -> Self {
+        Self::Center
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum VerticalAnchor {
+    Top,
+    Center,
+    Bottom,
+    Free,
+}
+
+impl Default for VerticalAnchor {
+    fn default() -> Self {
+        Self::Bottom
+    }
+}
+
+/// Durable dock placement. Anchored axes are resolved against the target
+/// monitor's rcWork; `free_x` / `free_y` are the visible-base top-left in DIP
+/// screen coordinates used by the free axes.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct DockPlacement {
+    monitor: String,
+    horizontal: HorizontalAnchor,
+    vertical: VerticalAnchor,
+    offset_x: i32,
+    offset_y: i32,
+    edge_margin: i32,
+    snap: bool,
+    free_x: f32,
+    free_y: f32,
+}
+
+impl Default for DockPlacement {
+    fn default() -> Self {
+        Self {
+            monitor: String::new(),
+            horizontal: HorizontalAnchor::Center,
+            vertical: VerticalAnchor::Bottom,
+            offset_x: 0,
+            offset_y: 0,
+            edge_margin: 12,
+            snap: true,
+            free_x: 0.0,
+            free_y: 0.0,
+        }
+    }
+}
+
+impl DockPlacement {
+    fn validate(&mut self) {
+        self.offset_x = self.offset_x.clamp(-4000, 4000);
+        self.offset_y = self.offset_y.clamp(-4000, 4000);
+        self.edge_margin = self.edge_margin.clamp(0, 120);
+        if !self.free_x.is_finite() || !self.free_y.is_finite() {
+            self.free_x = 0.0;
+            self.free_y = 0.0;
+        }
+    }
 }
 
 fn hide_icons_default() -> bool {
@@ -171,6 +371,9 @@ impl Default for Preferences {
             position: None,
             hide_icons_on_start: hide_icons_default(),
             style: Default::default(),
+            hover: HoverConfig::default(),
+            tooltip: TooltipConfig::default(),
+            placement: None,
             schema_version: 2,
         }
     }
@@ -252,9 +455,6 @@ impl Renderer {
         Self::bind_target(&self.context, &self.swap_chain, dpi as f32)?;
         self.scale = scale;
         Ok(())
-    }
-    unsafe fn new(hwnd: HWND) -> windows::core::Result<Self> {
-        Self::sized(hwnd, WINDOW_WIDTH, WINDOW_HEIGHT)
     }
     unsafe fn sized(hwnd: HWND, width: i32, height: i32) -> windows::core::Result<Self> {
         let mut d3d_device;
@@ -564,9 +764,11 @@ impl Renderer {
     unsafe fn draw(
         &self,
         items: &[DockItem],
+        width: i32,
         hover_progress: &[f32],
-        hovered: Option<usize>,
+        _hovered: Option<usize>,
         dragging: Option<(usize, f32)>,
+        hover_cfg: &HoverConfig,
     ) -> windows::core::Result<()> {
         let mut icons = self.icons.borrow_mut();
         if icons.len() != items.len() || items.iter().any(|item| !icons.contains_key(&item.target))
@@ -586,8 +788,8 @@ impl Renderer {
             a: 0.0,
         };
         self.context.Clear(Some(&transparent));
-        let (slot_width, left) = item_layout(items.len(), WINDOW_WIDTH);
-        let base = base_rect(items.len(), WINDOW_WIDTH);
+        let (slot_width, left) = item_layout(items.len(), width);
+        let base = base_rect(items.len(), width);
         let base_left = base.left;
         let base_width = base.right - base.left;
         let dock_radius = theme::dock_radius(base.bottom - base.top);
@@ -648,7 +850,7 @@ impl Renderer {
                     .map(|(_, x)| x)
                     .unwrap_or(left + slot_width * (index as f32 + 0.5));
                 let t = hover_progress.get(index).copied().unwrap_or(0.0);
-                let progress = t * t * (3.0 - 2.0 * t);
+                let progress = 1.0 - (1.0 - t) * (1.0 - t);
                 let align = |v: f32| {
                     if t == 0.0 || t == 1.0 {
                         (v * self.scale).round() / self.scale
@@ -656,17 +858,25 @@ impl Renderer {
                         v
                     }
                 };
-                let breathing = theme::STYLE.get().gap as f32 * 0.35;
+                let breathing = metrics().gap * 0.35;
+                let base_icon = metrics().icon;
+                // Never let the hover growth overlap the next stable slot.
+                let max_grow = if base_icon > 1.0 {
+                    ((slot_width - 1.0) / base_icon - 1.0).max(0.0)
+                } else {
+                    0.0
+                };
+                let grow = hover_cfg.grow.clamp(0.0, 0.35).min(max_grow);
+                let lift = hover_cfg
+                    .lift
+                    .clamp(0.0, 16.0)
+                    .min((base.top - 1.0).max(0.0));
                 let tile_size = align(
-                    (theme::STYLE.get().icon as f32).min((slot_width - breathing).max(6.0))
-                        * (1.0 + theme::DOCK_HOVER_GROW * progress),
+                    base_icon.min((slot_width - breathing).max(6.0)) * (1.0 + grow * progress),
                 )
                 .max(1.0);
-                let tile_top = align(
-                    (base.top + base.bottom) * 0.5
-                        - tile_size * 0.5
-                        - theme::DOCK_HOVER_LIFT * progress,
-                );
+                let tile_top =
+                    align((base.top + base.bottom) * 0.5 - tile_size * 0.5 - lift * progress);
                 let tile_left = align(center - tile_size * 0.5);
                 let tile = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -732,30 +942,6 @@ impl Renderer {
                     );
                 }
             }
-            if let Some((index, item)) =
-                hovered.and_then(|index| items.get(index).map(|item| (index, item)))
-            {
-                let t = hover_progress.get(index).copied().unwrap_or_default();
-                self.caption.SetOpacity(((t - 0.76) / 0.24).clamp(0., 1.));
-                let label: Vec<u16> = item.name.encode_utf16().collect();
-                let center =
-                    ((left + slot_width * (index as f32 + 0.5)) * self.scale).round() / self.scale;
-                let half = (slot_width * 0.5 - 1.).max(1.);
-                let label_rect = D2D_RECT_F {
-                    left: center - half,
-                    top: theme::DOCK_LABEL_TOP,
-                    right: center + half,
-                    bottom: theme::DOCK_LABEL_BOTTOM,
-                };
-                self.context.DrawText(
-                    &label,
-                    &self.label_format,
-                    &label_rect,
-                    &self.caption,
-                    windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
         }
         self.context.EndDraw(None, None)?;
         self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()
@@ -786,6 +972,8 @@ struct AppState {
     hover_progress: Vec<f32>,
     last_frame: std::time::Instant,
     dirty: bool,
+    snap_h: bool,
+    snap_v: bool,
 }
 
 impl AppState {
@@ -796,6 +984,112 @@ impl AppState {
             SetTimer(Some(hwnd), TIMER_ID, 16, None);
         }
     }
+}
+
+fn set_metrics_from_style(style: theme::Style) {
+    DOCK_METRICS.with(|c| {
+        c.set(DockMetrics {
+            icon: style.icon as f32,
+            gap: style.gap as f32,
+            padding: style.padding as f32,
+        })
+    });
+}
+
+/// Migrate the old window-centre position to an explicit free placement while
+/// preserving it. Configs without a position get the new bottom-centre default.
+unsafe fn normalize_preferences(p: &mut Preferences, count: usize) {
+    p.hover.validate();
+    p.tooltip.validate();
+    if p.placement.is_none() {
+        let mut pl = DockPlacement::default();
+        if let Some(pos) = p.position {
+            let old_scale = GetDpiForSystem().max(96) as f32 / 96.0;
+            let old_base = base_rect(count, WINDOW_WIDTH);
+            let old_left = pos[0] + old_base.left * old_scale;
+            let old_top = pos[1] + old_base.top * old_scale;
+            let primary = placement::monitor_details(placement::primary_monitor());
+            let (width, m) = placement::compute_layout(
+                count,
+                &p.style,
+                (primary.work.right - primary.work.left).max(1),
+                primary.dpi,
+            );
+            DOCK_METRICS.with(|c| c.set(m));
+            let new_base = base_rect(count, width);
+            let new_scale = primary.dpi.max(48) as f32 / 96.0;
+            pl.horizontal = HorizontalAnchor::Free;
+            pl.vertical = VerticalAnchor::Free;
+            // Preserve the visible base position across the migration, not
+            // just the transparent window's top-left corner.
+            pl.free_x = old_left / new_scale;
+            pl.free_y = old_top / new_scale;
+            let _ = new_base;
+        }
+        p.placement = Some(pl);
+    }
+    if let Some(pl) = &mut p.placement {
+        pl.validate();
+    }
+}
+
+/// Single positioning entry point: target monitor → work area/DPI → adaptive
+/// width & metrics → anchor/free position → clamp → window rect.
+unsafe fn relayout_dock(state: &mut AppState, hwnd: HWND) {
+    if hwnd.is_invalid() {
+        return;
+    }
+    if state.preferences.placement.is_none() {
+        state.preferences.placement = Some(DockPlacement::default());
+    }
+    let count = state.items.len();
+    let style = state.preferences.style;
+    let mut details = {
+        let pl = state.preferences.placement.as_ref().unwrap();
+        placement::monitor_details(placement::monitor_for(hwnd, pl))
+    };
+    if details.name.is_empty() {
+        details = placement::monitor_details(placement::primary_monitor());
+    }
+    let work_width = (details.work.right - details.work.left).max(1);
+    let (width, m) = placement::compute_layout(count, &style, work_width, details.dpi);
+    state.width = width;
+    DOCK_METRICS.with(|c| c.set(m));
+    let base = base_rect(count, width);
+    let (x, y) = {
+        let pl = state.preferences.placement.as_mut().unwrap();
+        if placement::find_monitor(&pl.monitor).is_none() {
+            pl.monitor = details.name.clone();
+        }
+        placement::snap_to(pl, &details, base)
+    };
+    let scale = details.dpi as f32 / 96.0;
+    let wp = ((width as f32) * scale).round().max(1.0) as i32;
+    let hp = ((WINDOW_HEIGHT as f32) * scale).round().max(1.0) as i32;
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        x,
+        y,
+        wp,
+        hp,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+    );
+    if let Some(renderer) = &mut state.renderer {
+        let _ = renderer.resize(width, WINDOW_HEIGHT, details.dpi);
+    }
+    {
+        let pl = state.preferences.placement.as_mut().unwrap();
+        if pl.horizontal == HorizontalAnchor::Free {
+            pl.free_x = (x as f32 + base.left * scale) * 96.0 / details.dpi as f32;
+        }
+        if pl.vertical == VerticalAnchor::Free {
+            pl.free_y = (y as f32 + base.top * scale) * 96.0 / details.dpi as f32;
+        }
+    }
+    // Keep the legacy field roughly in sync so older builds still open nearby.
+    state.preferences.position = Some([x as f32, y as f32]);
+    state.request_frame(hwnd);
 }
 
 pub fn run() -> windows::core::Result<()> {
@@ -849,8 +1143,10 @@ unsafe fn run_inner() -> windows::core::Result<()> {
     let config_dir = config_directory()?;
     migrate_startup()?;
     manager::set_directory(&config_dir);
-    let (items, preferences) = config::load(&config_dir)?;
+    let (items, mut preferences) = config::load(&config_dir)?;
     theme::apply(preferences.style);
+    set_metrics_from_style(preferences.style);
+    normalize_preferences(&mut preferences, items.len());
     running::refresh(&items);
     let (tray_icon, owns_tray_icon) = load_tray_icon();
     // A separate hidden top-level window takes foreground focus for modal UI.
@@ -892,6 +1188,8 @@ unsafe fn run_inner() -> windows::core::Result<()> {
         hover_progress: Vec::new(),
         last_frame: std::time::Instant::now(),
         dirty: false,
+        snap_h: false,
+        snap_v: false,
     });
 
     let instance = GetModuleHandleW(None)?;
@@ -989,7 +1287,6 @@ fn dock_window() -> HWND {
 }
 unsafe fn start_dock(state: &mut AppState) -> windows::core::Result<()> {
     let instance = GetModuleHandleW(None)?;
-    let preferences = &state.preferences;
     let dpi = GetDpiForSystem().max(96) as i32;
     let width = (WINDOW_WIDTH * dpi + 48) / 96;
     let height = (WINDOW_HEIGHT * dpi + 48) / 96;
@@ -1001,33 +1298,14 @@ unsafe fn start_dock(state: &mut AppState) -> windows::core::Result<()> {
     if screen_h <= 0 {
         screen_h = 1080;
     }
-    let position = preferences
-        .position
-        .filter(|p| {
-            let rect = RECT {
-                left: p[0] as i32,
-                top: p[1] as i32,
-                right: p[0] as i32 + width,
-                bottom: p[1] as i32 + height,
-            };
-            !windows::Win32::Graphics::Gdi::MonitorFromRect(
-                &rect,
-                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL,
-            )
-            .is_invalid()
-        })
-        .unwrap_or([
-            (screen_w - width) as f32 * 0.5,
-            (screen_h - height - 56) as f32,
-        ]);
     let title = wide("Ymin Engine · Dock");
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
         windows::core::w!("YminEngineDock"),
         PCWSTR(title.as_ptr()),
         WS_POPUP | WS_VISIBLE,
-        position[0] as i32,
-        position[1] as i32,
+        ((screen_w - width) / 2).max(0),
+        (screen_h - height - 56).max(0),
         width,
         height,
         None,
@@ -1037,21 +1315,19 @@ unsafe fn start_dock(state: &mut AppState) -> windows::core::Result<()> {
     )?;
     DOCK_HWND.store(hwnd.0 as isize, Ordering::Release);
     attach_to_desktop(hwnd);
-    let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-    let _ = SetWindowPos(
-        hwnd,
-        None,
-        0,
-        0,
-        (WINDOW_WIDTH * dpi + 48) / 96,
-        (WINDOW_HEIGHT * dpi + 48) / 96,
-        SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
-    );
+    relayout_dock(state, hwnd);
     keep_at_bottom(hwnd);
-    state.renderer = Some(Renderer::new(hwnd)?);
+    state.renderer = Some(Renderer::sized(hwnd, state.width, WINDOW_HEIGHT)?);
     if let Some(renderer) = state.renderer.as_ref() {
         renderer.apply_theme();
-        renderer.draw(&state.items, &[], None, None)?;
+        renderer.draw(
+            &state.items,
+            state.width,
+            &[],
+            None,
+            None,
+            &state.preferences.hover,
+        )?;
     }
     DragAcceptFiles(hwnd, true);
     let hook = SetWinEventHook(
@@ -1074,6 +1350,7 @@ unsafe fn start_dock(state: &mut AppState) -> windows::core::Result<()> {
     );
 
     state.hooks = Some((hook, visibility));
+    let _ = config::save(state);
     Ok(())
 }
 unsafe fn stop_dock(state: &mut AppState) {
@@ -1097,7 +1374,464 @@ unsafe fn stop_dock(state: &mut AppState) {
     if !hwnd.is_invalid() {
         let _ = DestroyWindow(hwnd);
     }
+    destroy_dock_tip();
+    destroy_dock_guides();
 }
+
+struct DockTipData {
+    text: String,
+    alpha: i32,
+    target: i32,
+}
+thread_local! {
+    static DOCK_TIP: std::cell::RefCell<DockTipData> = const {
+        std::cell::RefCell::new(DockTipData {
+            text: String::new(),
+            alpha: 0,
+            target: 0,
+        })
+    };
+}
+static DOCK_TIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static DOCK_TIP_FONT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(16);
+
+fn dock_tip_hwnd() -> HWND {
+    HWND(DOCK_TIP_HWND.load(Ordering::Acquire) as _)
+}
+
+unsafe fn ensure_dock_tip() -> HWND {
+    let existing = dock_tip_hwnd();
+    if !existing.is_invalid() && IsWindow(Some(existing)).as_bool() {
+        return existing;
+    }
+    let Ok(instance) = GetModuleHandleW(None) else {
+        return HWND::default();
+    };
+    let class = windows::core::w!("YminEngineDockTip");
+    let _ = RegisterClassW(&WNDCLASSW {
+        lpfnWndProc: Some(tip_proc),
+        hInstance: instance.into(),
+        lpszClassName: class,
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        ..Default::default()
+    });
+    let tip = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST,
+        class,
+        windows::core::w!(""),
+        WS_POPUP,
+        0,
+        0,
+        16,
+        16,
+        None,
+        None,
+        Some(instance.into()),
+        None,
+    )
+    .unwrap_or_default();
+    if !tip.is_invalid() {
+        DOCK_TIP_HWND.store(tip.0 as isize, Ordering::Release);
+    }
+    tip
+}
+
+unsafe fn hide_dock_tip() {
+    let tip = dock_tip_hwnd();
+    if tip.is_invalid() {
+        return;
+    }
+    let need_fade = DOCK_TIP.with_borrow_mut(|t| {
+        if t.target == 0 && t.alpha == 0 {
+            false
+        } else {
+            t.target = 0;
+            true
+        }
+    });
+    if need_fade {
+        let _ = SetTimer(Some(tip), 5, 16, None);
+    }
+}
+
+unsafe fn destroy_dock_tip() {
+    let tip = dock_tip_hwnd();
+    if !tip.is_invalid() {
+        let _ = DestroyWindow(tip);
+        DOCK_TIP_HWND.store(0, Ordering::Release);
+    }
+    DOCK_TIP.with_borrow_mut(|t| {
+        t.alpha = 0;
+        t.target = 0;
+        t.text.clear();
+    });
+}
+
+unsafe extern "system" fn tip_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::*;
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let p = theme::colors();
+            let brush = CreateSolidBrush(COLORREF(p.panel));
+            FillRect(dc, &r, brush);
+            let _ = DeleteObject(brush.into());
+            let size = DOCK_TIP_FONT.load(Ordering::Relaxed).max(9);
+            let font = CreateFontW(
+                -size,
+                0,
+                0,
+                0,
+                500,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                windows::core::w!("Microsoft YaHei UI"),
+            );
+            let old = SelectObject(dc, font.into());
+            SetTextColor(dc, COLORREF(p.text));
+            SetBkMode(dc, TRANSPARENT);
+            let pad_x = (12.0 * size as f32 / 13.0).round() as i32;
+            let pad_y = (7.0 * size as f32 / 13.0).round() as i32;
+            let mut text: Vec<u16> = DOCK_TIP.with_borrow(|t| t.text.encode_utf16().collect());
+            let mut tr = RECT {
+                left: pad_x,
+                top: pad_y,
+                right: r.right - pad_x,
+                bottom: r.bottom - pad_y,
+            };
+            DrawTextW(
+                dc,
+                &mut text,
+                &mut tr,
+                DT_WORDBREAK | DT_NOPREFIX | DT_LEFT | DT_EDITCONTROL,
+            );
+            SelectObject(dc, old);
+            let _ = DeleteObject(font.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == 5 => {
+            let (alpha, target, finished) = DOCK_TIP.with_borrow_mut(|t| {
+                if t.target > t.alpha {
+                    t.alpha = (t.alpha + 32).min(t.target);
+                } else if t.target < t.alpha {
+                    t.alpha = (t.alpha - 38).max(t.target);
+                }
+                (t.alpha, t.target, t.alpha == t.target)
+            });
+            let _ =
+                SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha.clamp(0, 255) as u8, LWA_ALPHA);
+            if finished {
+                let _ = KillTimer(Some(hwnd), 5);
+                if target == 0 {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Measure (with real GDI text metrics) and show the tooltip for an item.
+unsafe fn show_dock_tip(state: &AppState, index: usize) {
+    use windows::Win32::Graphics::Gdi::*;
+    let Some(item) = state.items.get(index) else {
+        return;
+    };
+    if item.name.is_empty() {
+        return;
+    }
+    let dock = dock_window();
+    if dock.is_invalid() {
+        return;
+    }
+    let tip = ensure_dock_tip();
+    if tip.is_invalid() {
+        return;
+    }
+    let mut wr = RECT::default();
+    if GetWindowRect(dock, &mut wr).is_err() {
+        return;
+    }
+    let dpi = GetDpiForWindow(dock).max(96) as f32;
+    let scale = dpi / 96.0;
+    let max_w = (state.preferences.tooltip.max_width.clamp(120, 800) as f32 * scale).round() as i32;
+    let pad_x = (12.0 * scale).round() as i32;
+    let pad_y = (7.0 * scale).round() as i32;
+    let font_px = (13.0 * scale).round().max(10.0) as i32;
+    DOCK_TIP_FONT.store(font_px, Ordering::Relaxed);
+    let dc = GetDC(Some(tip));
+    let font = CreateFontW(
+        -font_px,
+        0,
+        0,
+        0,
+        500,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        0,
+        windows::core::w!("Microsoft YaHei UI"),
+    );
+    let old = SelectObject(dc, font.into());
+    let mut wide: Vec<u16> = item.name.encode_utf16().collect();
+    let mut measured = RECT {
+        left: 0,
+        top: 0,
+        right: (max_w - 2 * pad_x).max(40),
+        bottom: 0,
+    };
+    DrawTextW(
+        dc,
+        &mut wide,
+        &mut measured,
+        DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
+    let _ = DeleteObject(font.into());
+    let _ = ReleaseDC(Some(tip), dc);
+    let text_w = measured.right.max(1);
+    let text_h = measured.bottom.max(1);
+    let w = (text_w + 2 * pad_x).clamp(40, max_w);
+    let h = (text_h + 2 * pad_y).max((28.0 * scale).round() as i32);
+    let count = state.items.len();
+    let (slot, left) = item_layout(count, state.width);
+    let base = base_rect(count, state.width);
+    let m = metrics();
+    let hover = &state.preferences.hover;
+    let base_icon = m.icon;
+    let grow = hover.grow.clamp(0.0, 0.35).min(if base_icon > 1.0 {
+        ((slot - 1.0) / base_icon - 1.0).max(0.0)
+    } else {
+        0.0
+    });
+    let lift = hover.lift.clamp(0.0, 16.0).min((base.top - 1.0).max(0.0));
+    let tile_size = base_icon.min((slot - m.gap * 0.35).max(6.0)) * (1.0 + grow);
+    let top_dip = ((base.top + base.bottom) * 0.5 - tile_size * 0.5 - lift).max(0.0);
+    let center_dip = left + slot * (index as f32 + 0.5);
+    let center_px = wr.left + (center_dip * scale).round() as i32;
+    let mut x = center_px - w / 2;
+    let mut y = wr.top + (top_dip * scale).round() as i32 - (8.0 * scale).round() as i32 - h;
+    let details = placement::monitor_details(windows::Win32::Graphics::Gdi::MonitorFromWindow(
+        dock,
+        MONITOR_DEFAULTTONEAREST,
+    ));
+    let work = details.work;
+    if x < work.left {
+        x = work.left;
+    }
+    if x + w > work.right {
+        x = (work.right - w).max(work.left);
+    }
+    if y < work.top {
+        let below = wr.bottom + (8.0 * scale).round() as i32;
+        if below + h <= work.bottom {
+            y = below;
+        } else {
+            y = work.top;
+        }
+    }
+    if y + h > work.bottom {
+        y = (work.bottom - h).max(work.top);
+    }
+    DOCK_TIP.with_borrow_mut(|t| {
+        t.text = item.name.clone();
+        if t.target <= 0 {
+            t.alpha = 0;
+        }
+        t.target = 245;
+    });
+    let _ = SetWindowPos(
+        tip,
+        Some(HWND_TOPMOST),
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
+    let radius = (8.0 * scale).round() as i32;
+    let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+    let _ = SetWindowRgn(tip, Some(region), true);
+    DOCK_TIP.with_borrow(|t| {
+        let _ =
+            SetLayeredWindowAttributes(tip, COLORREF(0), t.alpha.clamp(0, 255) as u8, LWA_ALPHA);
+    });
+    let _ = SetTimer(Some(tip), 5, 16, None);
+    let _ = InvalidateRect(Some(tip), None, true);
+    let _ = ShowWindow(tip, SW_SHOWNOACTIVATE);
+    DOCK_TIP.with_borrow(|t| {
+        let _ =
+            SetLayeredWindowAttributes(tip, COLORREF(0), t.alpha.clamp(0, 255) as u8, LWA_ALPHA);
+    });
+}
+
+static GUIDE_V_HWND: AtomicIsize = AtomicIsize::new(0);
+static GUIDE_H_HWND: AtomicIsize = AtomicIsize::new(0);
+
+unsafe fn ensure_dock_guides() -> (HWND, HWND) {
+    let v = HWND(GUIDE_V_HWND.load(Ordering::Acquire) as _);
+    let h = HWND(GUIDE_H_HWND.load(Ordering::Acquire) as _);
+    if !v.is_invalid() && IsWindow(Some(v)).as_bool() {
+        return (v, h);
+    }
+    let Ok(instance) = GetModuleHandleW(None) else {
+        return (HWND::default(), HWND::default());
+    };
+    let class = windows::core::w!("YminEngineDockGuide");
+    let _ = RegisterClassW(&WNDCLASSW {
+        lpfnWndProc: Some(guide_proc),
+        hInstance: instance.into(),
+        lpszClassName: class,
+        ..Default::default()
+    });
+    let style =
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+    let make = || -> HWND {
+        let w = CreateWindowExW(
+            style,
+            class,
+            windows::core::w!(""),
+            WS_POPUP,
+            0,
+            0,
+            2,
+            2,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .unwrap_or_default();
+        if !w.is_invalid() {
+            let _ = SetLayeredWindowAttributes(w, COLORREF(0), 205, LWA_ALPHA);
+        }
+        w
+    };
+    let v = make();
+    let h = make();
+    GUIDE_V_HWND.store(v.0 as isize, Ordering::Release);
+    GUIDE_H_HWND.store(h.0 as isize, Ordering::Release);
+    (v, h)
+}
+
+unsafe extern "system" fn guide_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::*;
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let brush = CreateSolidBrush(COLORREF(theme::colors().accent));
+            FillRect(dc, &r, brush);
+            let _ = DeleteObject(brush.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn clear_dock_guides() {
+    let v = HWND(GUIDE_V_HWND.load(Ordering::Acquire) as _);
+    let h = HWND(GUIDE_H_HWND.load(Ordering::Acquire) as _);
+    if !v.is_invalid() {
+        let _ = ShowWindow(v, SW_HIDE);
+    }
+    if !h.is_invalid() {
+        let _ = ShowWindow(h, SW_HIDE);
+    }
+}
+
+unsafe fn destroy_dock_guides() {
+    clear_dock_guides();
+    let v = HWND(GUIDE_V_HWND.load(Ordering::Acquire) as _);
+    let h = HWND(GUIDE_H_HWND.load(Ordering::Acquire) as _);
+    if !v.is_invalid() {
+        let _ = DestroyWindow(v);
+    }
+    if !h.is_invalid() {
+        let _ = DestroyWindow(h);
+    }
+    GUIDE_V_HWND.store(0, Ordering::Release);
+    GUIDE_H_HWND.store(0, Ordering::Release);
+}
+
+unsafe fn update_dock_guides(state: &AppState, details: &placement::MonitorDetails) {
+    let Some(pl) = state.preferences.placement.as_ref() else {
+        clear_dock_guides();
+        return;
+    };
+    let (v, h) = ensure_dock_guides();
+    let work = details.work;
+    if state.snap_h && !v.is_invalid() {
+        let x = match pl.horizontal {
+            HorizontalAnchor::Left => work.left,
+            HorizontalAnchor::Center => (work.left + work.right) / 2,
+            HorizontalAnchor::Right => work.right,
+            HorizontalAnchor::Free => work.left,
+        };
+        let _ = SetWindowPos(
+            v,
+            Some(HWND_TOPMOST),
+            x - 1,
+            work.top,
+            2,
+            (work.bottom - work.top).max(1),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    } else if !v.is_invalid() {
+        let _ = ShowWindow(v, SW_HIDE);
+    }
+    if state.snap_v && !h.is_invalid() {
+        let y = match pl.vertical {
+            VerticalAnchor::Top => work.top,
+            VerticalAnchor::Center => (work.top + work.bottom) / 2,
+            VerticalAnchor::Bottom => work.bottom,
+            VerticalAnchor::Free => work.top,
+        };
+        let _ = SetWindowPos(
+            h,
+            Some(HWND_TOPMOST),
+            work.left,
+            y - 1,
+            (work.right - work.left).max(1),
+            2,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    } else if !h.is_invalid() {
+        let _ = ShowWindow(h, SW_HIDE);
+    }
+}
+
 unsafe extern "system" fn visibility_changed(
     _: HWINEVENTHOOK,
     _: u32,
@@ -1160,6 +1894,147 @@ fn taskbar_message() -> u32 {
     static TASKBAR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *TASKBAR.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
 }
+const DOCK_POS_BOTTOM_CENTER: usize = 1600;
+const DOCK_POS_TOP_CENTER: usize = 1601;
+const DOCK_POS_LEFT_CENTER: usize = 1602;
+const DOCK_POS_RIGHT_CENTER: usize = 1603;
+const DOCK_POS_SCREEN_CENTER: usize = 1604;
+const DOCK_POS_FREE: usize = 1605;
+const DOCK_POS_SNAP: usize = 1606;
+const DOCK_POS_RESET: usize = 1607;
+const HOVER_PRESET_END: usize = manager::HOVER_PRESET + 4;
+const PLACE_CELL_END: usize = manager::PLACE_CELL + 8;
+
+unsafe fn dock_ui_command(state: &mut AppState, id: usize, _value: isize) -> bool {
+    let mut next = state.preferences.clone();
+    let set_anchor = |next: &mut Preferences, h: HorizontalAnchor, v: VerticalAnchor| {
+        if let Some(pl) = next.placement.as_mut() {
+            pl.horizontal = h;
+            pl.vertical = v;
+            pl.offset_x = 0;
+            pl.offset_y = 0;
+        }
+    };
+    match id {
+        manager::HOVER_PRESET..=HOVER_PRESET_END => {
+            let preset = [
+                HoverPreset::Off,
+                HoverPreset::GrowOnly,
+                HoverPreset::Light,
+                HoverPreset::Strong,
+                HoverPreset::Custom,
+            ][id - manager::HOVER_PRESET];
+            next.hover.set_preset(preset);
+        }
+        manager::HOVER_GROW_MINUS => {
+            let g = (next.hover.grow * 100.0).round() as i32;
+            next.hover.grow = g.saturating_sub(1).max(0) as f32 / 100.0;
+            next.hover.preset = HoverPreset::Custom;
+        }
+        manager::HOVER_GROW_PLUS => {
+            let g = (next.hover.grow * 100.0).round() as i32;
+            next.hover.grow = g.saturating_add(1).min(35) as f32 / 100.0;
+            next.hover.preset = HoverPreset::Custom;
+        }
+        manager::HOVER_LIFT_MINUS => {
+            next.hover.lift = (next.hover.lift.round() - 1.0).max(0.0);
+            next.hover.preset = HoverPreset::Custom;
+        }
+        manager::HOVER_LIFT_PLUS => {
+            next.hover.lift = (next.hover.lift.round() + 1.0).min(16.0);
+            next.hover.preset = HoverPreset::Custom;
+        }
+        manager::HOVER_TOOLTIP => next.tooltip.enabled = !next.tooltip.enabled,
+        manager::PLACE_CELL..=PLACE_CELL_END => {
+            let i = id - manager::PLACE_CELL;
+            let h = match i % 3 {
+                0 => HorizontalAnchor::Left,
+                1 => HorizontalAnchor::Center,
+                _ => HorizontalAnchor::Right,
+            };
+            let v = match i / 3 {
+                0 => VerticalAnchor::Top,
+                1 => VerticalAnchor::Center,
+                _ => VerticalAnchor::Bottom,
+            };
+            set_anchor(&mut next, h, v);
+        }
+        manager::PLACE_FREE | DOCK_POS_FREE => {
+            let dock = dock_window();
+            if !dock.is_invalid() {
+                let mut rect = RECT::default();
+                let _ = GetWindowRect(dock, &mut rect);
+                let dpi = GetDpiForWindow(dock).max(96) as f32;
+                let scale = dpi / 96.0;
+                let base = base_rect(state.items.len(), state.width);
+                if let Some(pl) = next.placement.as_mut() {
+                    pl.horizontal = HorizontalAnchor::Free;
+                    pl.vertical = VerticalAnchor::Free;
+                    pl.offset_x = 0;
+                    pl.offset_y = 0;
+                    pl.free_x = (rect.left as f32 + base.left * scale) * 96.0 / dpi;
+                    pl.free_y = (rect.top as f32 + base.top * scale) * 96.0 / dpi;
+                }
+            }
+        }
+        manager::PLACE_SNAP | DOCK_POS_SNAP => {
+            if let Some(pl) = next.placement.as_mut() {
+                pl.snap = !pl.snap;
+            }
+        }
+        manager::PLACE_EDGE_MINUS => {
+            if let Some(pl) = next.placement.as_mut() {
+                pl.edge_margin = (pl.edge_margin - 2).max(0);
+            }
+        }
+        manager::PLACE_EDGE_PLUS => {
+            if let Some(pl) = next.placement.as_mut() {
+                pl.edge_margin = (pl.edge_margin + 2).min(80);
+            }
+        }
+        manager::PLACE_MONITOR => {
+            let names = placement::monitor_names();
+            if !names.is_empty()
+                && let Some(pl) = next.placement.as_mut()
+            {
+                let idx = names.iter().position(|n| *n == pl.monitor).unwrap_or(0);
+                pl.monitor = names[(idx + 1) % names.len()].clone();
+            }
+        }
+        manager::PLACE_RESET | DOCK_POS_RESET => {
+            let monitor = next
+                .placement
+                .as_ref()
+                .map(|p| p.monitor.clone())
+                .unwrap_or_default();
+            let mut pl = DockPlacement::default();
+            pl.monitor = monitor;
+            next.placement = Some(pl);
+        }
+        DOCK_POS_BOTTOM_CENTER => {
+            set_anchor(&mut next, HorizontalAnchor::Center, VerticalAnchor::Bottom)
+        }
+        DOCK_POS_TOP_CENTER => set_anchor(&mut next, HorizontalAnchor::Center, VerticalAnchor::Top),
+        DOCK_POS_LEFT_CENTER => {
+            set_anchor(&mut next, HorizontalAnchor::Left, VerticalAnchor::Center)
+        }
+        DOCK_POS_RIGHT_CENTER => {
+            set_anchor(&mut next, HorizontalAnchor::Right, VerticalAnchor::Center)
+        }
+        DOCK_POS_SCREEN_CENTER => {
+            set_anchor(&mut next, HorizontalAnchor::Center, VerticalAnchor::Center)
+        }
+        _ => return false,
+    }
+    next.hover.validate();
+    next.tooltip.validate();
+    if let Some(pl) = next.placement.as_mut() {
+        pl.validate();
+    }
+    update_preferences(state, next);
+    true
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -1197,28 +2072,18 @@ unsafe extern "system" fn window_proc(
         if hwnd != engine_window() {
             attach_to_desktop(hwnd);
             keep_at_bottom(hwnd);
+            relayout_dock(&mut *state_ptr, hwnd);
             return LRESULT(0);
         }
         widgets::restore();
         return LRESULT(0);
     }
     if hwnd != engine_window() && message == WM_DPICHANGED && (*state_ptr).renderer.is_some() {
-        let rect = *(lparam.0 as *const RECT);
-        let dpi = (wparam.0 & 0xffff) as i32;
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            rect.left,
-            rect.top,
-            (WINDOW_WIDTH * dpi + 48) / 96,
-            (WINDOW_HEIGHT * dpi + 48) / 96,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-        if let Some(renderer) = &mut (*state_ptr).renderer {
-            let _ = renderer.resize(WINDOW_WIDTH, WINDOW_HEIGHT, dpi as u32);
+        relayout_dock(&mut *state_ptr, hwnd);
+        if let Some(renderer) = &(*state_ptr).renderer {
             renderer.apply_theme();
-            (*state_ptr).request_frame(hwnd);
         }
+        (*state_ptr).request_frame(hwnd);
         return LRESULT(0);
     }
     let logical = |x: i32, y: i32| {
@@ -1248,6 +2113,8 @@ unsafe extern "system" fn window_proc(
         return LRESULT(0);
     }
     if message == WM_RBUTTONUP && hwnd != engine_window() {
+        let _ = KillTimer(Some(hwnd), 3);
+        hide_dock_tip();
         let state = &*state_ptr;
         let point = logical(low_signed(lparam.0), high_signed(lparam.0));
         if let Some(index) = hit_item(point, state.items.len(), state.width) {
@@ -1261,7 +2128,10 @@ unsafe extern "system" fn window_proc(
                 );
                 show_tray_menu(state.menu_owner, menu, hwnd, false);
             }
-        } else if let Some(menu) = build_menu(state.preferences.locked) {
+        } else if let Some(menu) = build_dock_menu(
+            state.preferences.locked,
+            state.preferences.placement.as_ref(),
+        ) {
             show_tray_menu(state.menu_owner, menu, hwnd, state.preferences.locked)
         }
         return LRESULT(0);
@@ -1335,7 +2205,12 @@ unsafe extern "system" fn window_proc(
         }
         if !matches!(
             message,
-            WM_COMMAND | WM_DROPFILES | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DESTROY
+            WM_COMMAND
+                | WM_DROPFILES
+                | WM_SETTINGCHANGE
+                | WM_THEMECHANGED
+                | WM_DISPLAYCHANGE
+                | WM_DESTROY
         ) && message != WM_APP + 42
         {
             return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -1371,8 +2246,15 @@ unsafe extern "system" fn window_proc(
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             theme::apply(state.preferences.style);
+            relayout_dock(state, hwnd);
             manager::set_preferences(&state.preferences);
             widgets::restore();
+            state.request_frame(hwnd);
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            relayout_dock(state, hwnd);
+            state.request_frame(hwnd);
             LRESULT(0)
         }
         msg if msg == WM_APP + 42 => {
@@ -1393,6 +2275,18 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == 3 => {
+            let _ = KillTimer(Some(hwnd), 3);
+            if !state.mouse_down
+                && state.preferences.tooltip.enabled
+                && state.renderer.is_some()
+                && let Some(index) = state.hover_item
+                && index < state.items.len()
+            {
+                show_dock_tip(state, index);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_ID => {
             if !state.dirty {
                 return LRESULT(0);
@@ -1403,10 +2297,12 @@ unsafe extern "system" fn window_proc(
             state.last_frame = now;
             state.hover_progress.resize(state.items.len(), 0.0);
             for (index, progress) in state.hover_progress.iter_mut().enumerate() {
+                let enter = state.preferences.hover.enter_ms.max(20) as f32 / 1000.0;
+                let exit = state.preferences.hover.exit_ms.max(20) as f32 / 1000.0;
                 let direction = if state.hover_item == Some(index) {
-                    dt / theme::ENTER
+                    dt / enter
                 } else {
-                    -dt / theme::EXIT
+                    -dt / exit
                 };
                 *progress = (*progress + direction).clamp(0.0, 1.0);
                 animating |= *progress > 0.0 && *progress < 1.0;
@@ -1419,7 +2315,14 @@ unsafe extern "system" fn window_proc(
                     state.hover_item
                 };
                 if renderer
-                    .draw(&state.items, &state.hover_progress, hovered, dragging)
+                    .draw(
+                        &state.items,
+                        state.width,
+                        &state.hover_progress,
+                        hovered,
+                        dragging,
+                        &state.preferences.hover,
+                    )
                     .is_err()
                 {
                     animating = true;
@@ -1437,6 +2340,16 @@ unsafe extern "system" fn window_proc(
             if state.hover_item != hovered {
                 state.hover_item = hovered;
                 state.request_frame(hwnd);
+                let _ = KillTimer(Some(hwnd), 3);
+                hide_dock_tip();
+                if hovered.is_some() && state.preferences.tooltip.enabled {
+                    SetTimer(
+                        Some(hwnd),
+                        3,
+                        state.preferences.tooltip.delay_ms.max(20),
+                        None,
+                    );
+                }
             }
             if !state.tracking_mouse {
                 let mut tracking = TRACKMOUSEEVENT {
@@ -1458,9 +2371,100 @@ unsafe extern "system" fn window_proc(
                     if dx.abs() > 4 || dy.abs() > 4 {
                         state.dragged = true;
                     }
+                    if state.dragged {
+                        let _ = KillTimer(Some(hwnd), 3);
+                        hide_dock_tip();
+                    }
                     if state.dragged && moving_window {
-                        let x = state.window_start.x + dx;
-                        let y = state.window_start.y + dy;
+                        let mut cursor = POINT::default();
+                        let _ = GetCursorPos(&mut cursor);
+                        let target_mon = windows::Win32::Graphics::Gdi::MonitorFromPoint(
+                            cursor,
+                            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                        );
+                        let mut details = placement::monitor_details(target_mon);
+                        if details.name.is_empty() {
+                            details = placement::monitor_details(placement::primary_monitor());
+                        }
+                        let dpi_now = GetDpiForWindow(hwnd).max(96) as f32;
+                        let scale = dpi_now / 96.0;
+                        let count = state.items.len();
+                        let base = base_rect(count, state.width);
+                        let bw = (base.right - base.left) * scale;
+                        let bh = (base.bottom - base.top) * scale;
+                        let work = details.work;
+                        let edge = state
+                            .preferences
+                            .placement
+                            .as_ref()
+                            .map_or(12, |p| p.edge_margin.max(4))
+                            as f32
+                            * scale;
+                        let want_x = state.window_start.x as f32 + dx as f32 + base.left * scale;
+                        let want_y = state.window_start.y as f32 + dy as f32 + base.top * scale;
+                        let candidates_x = [
+                            work.left as f32 + edge,
+                            (work.left + work.right) as f32 * 0.5 - bw * 0.5,
+                            work.right as f32 - bw - edge,
+                        ];
+                        let candidates_y = [
+                            work.top as f32 + edge,
+                            (work.top + work.bottom) as f32 * 0.5 - bh * 0.5,
+                            work.bottom as f32 - bh - edge,
+                        ];
+                        let alt = (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
+                            windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0 as i32,
+                        ) as u16
+                            & 0x8000)
+                            != 0;
+                        let pl = state
+                            .preferences
+                            .placement
+                            .get_or_insert_with(DockPlacement::default);
+                        if !details.name.is_empty() {
+                            pl.monitor = details.name.clone();
+                        }
+                        let hsel = if pl.snap && !alt {
+                            placement::snap_axis_index(want_x, candidates_x, state.snap_h, scale)
+                        } else {
+                            None
+                        };
+                        let vsel = if pl.snap && !alt {
+                            placement::snap_axis_index(want_y, candidates_y, state.snap_v, scale)
+                        } else {
+                            None
+                        };
+                        state.snap_h = hsel.is_some();
+                        state.snap_v = vsel.is_some();
+                        if let Some(i) = hsel {
+                            pl.horizontal = [
+                                HorizontalAnchor::Left,
+                                HorizontalAnchor::Center,
+                                HorizontalAnchor::Right,
+                            ][i];
+                            pl.offset_x = 0;
+                        } else {
+                            pl.horizontal = HorizontalAnchor::Free;
+                            pl.free_x = want_x * 96.0 / dpi_now;
+                        }
+                        if let Some(i) = vsel {
+                            pl.vertical = [
+                                VerticalAnchor::Top,
+                                VerticalAnchor::Center,
+                                VerticalAnchor::Bottom,
+                            ][i];
+                            pl.offset_y = 0;
+                        } else {
+                            pl.vertical = VerticalAnchor::Free;
+                            pl.free_y = want_y * 96.0 / dpi_now;
+                        }
+                        let scaled = placement::MonitorDetails {
+                            name: details.name.clone(),
+                            work: details.work,
+                            bounds: details.bounds,
+                            dpi: dpi_now as u32,
+                        };
+                        let (x, y) = placement::snap_to(pl, &scaled, base);
                         state.preferences.position = Some([x as f32, y as f32]);
                         let _ = SetWindowPos(
                             hwnd,
@@ -1471,6 +2475,7 @@ unsafe extern "system" fn window_proc(
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                         );
+                        update_dock_guides(state, &scaled);
                     } else if state.dragged
                         && let Some(from) = state.pressed_item
                     {
@@ -1496,12 +2501,16 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE_LOCAL => {
+            let _ = KillTimer(Some(hwnd), 3);
+            hide_dock_tip();
             state.hover_item = None;
             state.request_frame(hwnd);
             state.tracking_mouse = false;
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let _ = KillTimer(Some(hwnd), 3);
+            hide_dock_tip();
             let point = logical(low_signed(lparam.0), high_signed(lparam.0));
             let from_base = inside_base(point, state.items.len(), state.width);
             let pressed_item = (point.y <= 97)
@@ -1517,6 +2526,9 @@ unsafe extern "system" fn window_proc(
             state.mouse_down = true;
             state.drag_from_base = from_base;
             state.dragged = false;
+            state.snap_h = false;
+            state.snap_v = false;
+            clear_dock_guides();
             state.pressed_item = pressed_item;
             state.double_click =
                 message == WM_LBUTTONDBLCLK && pressed_item == state.previous_click;
@@ -1546,14 +2558,26 @@ unsafe extern "system" fn window_proc(
             };
             state.mouse_down = false;
             state.pressed_item = None;
+            state.snap_h = false;
+            state.snap_v = false;
+            clear_dock_guides();
             if state.drag_cursor.take().is_some() {
                 state.request_frame(hwnd);
             }
             let _ = ReleaseCapture();
+            if state.hover_item.is_some() && state.preferences.tooltip.enabled {
+                SetTimer(
+                    Some(hwnd),
+                    3,
+                    state.preferences.tooltip.delay_ms.max(20),
+                    None,
+                );
+            }
             if state.dragged {
                 if clicked.is_some() {
                     save_items(state);
                 } else {
+                    relayout_dock(state, hwnd);
                     save_preferences(state);
                 }
             } else if should_launch {
@@ -1566,6 +2590,9 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_COMMAND | WM_DROPFILES => {
+            if message == WM_COMMAND && dock_ui_command(state, wparam.0 & 0xffff, lparam.0) {
+                return LRESULT(0);
+            }
             match if message == WM_DROPFILES {
                 MENU_ADD
             } else {
@@ -1593,6 +2620,7 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     if before != state.items.len() {
+                        relayout_dock(state, hwnd);
                         state.request_frame(hwnd);
                         save_items(state);
                     }
@@ -1708,6 +2736,7 @@ unsafe extern "system" fn window_proc(
                         }
                         state.hover_item = None;
                         state.previous_click = None;
+                        relayout_dock(state, hwnd);
                         state.request_frame(hwnd);
                         save_items(state);
                     }
@@ -1725,6 +2754,72 @@ unsafe extern "system" fn window_proc(
         }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
+}
+
+unsafe fn build_dock_menu(locked: bool, placement: Option<&DockPlacement>) -> Option<HMENU> {
+    let menu = build_menu(locked)?;
+    if let Ok(sub) = CreatePopupMenu() {
+        let default = DockPlacement::default();
+        let pl = placement.unwrap_or(&default);
+        let items: [(usize, &str, bool); 6] = [
+            (
+                DOCK_POS_BOTTOM_CENTER,
+                "底部居中",
+                pl.horizontal == HorizontalAnchor::Center && pl.vertical == VerticalAnchor::Bottom,
+            ),
+            (
+                DOCK_POS_TOP_CENTER,
+                "顶部居中",
+                pl.horizontal == HorizontalAnchor::Center && pl.vertical == VerticalAnchor::Top,
+            ),
+            (
+                DOCK_POS_LEFT_CENTER,
+                "左侧居中",
+                pl.horizontal == HorizontalAnchor::Left && pl.vertical == VerticalAnchor::Center,
+            ),
+            (
+                DOCK_POS_RIGHT_CENTER,
+                "右侧居中",
+                pl.horizontal == HorizontalAnchor::Right && pl.vertical == VerticalAnchor::Center,
+            ),
+            (
+                DOCK_POS_SCREEN_CENTER,
+                "屏幕中心",
+                pl.horizontal == HorizontalAnchor::Center && pl.vertical == VerticalAnchor::Center,
+            ),
+            (
+                DOCK_POS_FREE,
+                "自由定位",
+                pl.horizontal == HorizontalAnchor::Free && pl.vertical == VerticalAnchor::Free,
+            ),
+        ];
+        for (id, text, checked) in items {
+            let flags = if checked { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(sub, MF_STRING | flags, id, PCWSTR(wide(text).as_ptr()));
+        }
+        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            sub,
+            MF_STRING | if pl.snap { MF_CHECKED } else { MF_UNCHECKED },
+            DOCK_POS_SNAP,
+            PCWSTR(wide("智能吸附").as_ptr()),
+        );
+        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            sub,
+            MF_STRING,
+            DOCK_POS_RESET,
+            PCWSTR(wide("重置位置").as_ptr()),
+        );
+        let _ = InsertMenuW(
+            menu,
+            2,
+            MF_BYPOSITION | MF_POPUP,
+            sub.0 as usize,
+            windows::core::w!("Dock 位置"),
+        );
+    }
+    Some(menu)
 }
 
 unsafe fn build_menu(locked: bool) -> Option<HMENU> {
@@ -2083,8 +3178,8 @@ unsafe fn keep_at_bottom(hwnd: HWND) {
 
 fn item_layout(count: usize, width: i32) -> (f32, f32) {
     let width = width as f32;
-    let slot = ((width - 4.0 * padding()) / count.max(1) as f32)
-        .min((theme::STYLE.get().icon + theme::STYLE.get().gap) as f32);
+    let slot =
+        ((width - 4.0 * padding()) / count.max(1) as f32).min(metrics().icon + metrics().gap);
     (slot, (width - slot * count as f32) * 0.5)
 }
 
@@ -2095,7 +3190,7 @@ fn base_rect(count: usize, width: i32) -> D2D_RECT_F {
     let left = (width as f32 - base_width) * 0.5;
     D2D_RECT_F {
         left,
-        top: BASE_BOTTOM - f32::from(theme::STYLE.get().icon + 20),
+        top: BASE_BOTTOM - (metrics().icon + 20.0),
         right: left + base_width,
         bottom: BASE_BOTTOM,
     }
@@ -2216,6 +3311,9 @@ fn update_preferences(state: &mut AppState, next: Preferences) {
             }
         }
         unsafe {
+            relayout_dock(state, dock_window());
+            let _ = KillTimer(Some(dock_window()), 3);
+            hide_dock_tip();
             manager::set_preferences(&state.preferences);
             widgets::restore();
         }

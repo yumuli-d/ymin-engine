@@ -21,22 +21,61 @@ pub(super) fn window() -> HWND {
     WINDOW.get()
 }
 const LIST: i32 = 10;
-const SIDEBAR: i32 = 162;
+const SIDEBAR: i32 = 208;
 pub(super) const CONTENT_LEFT: i32 = SIDEBAR + 24;
 // GDI COLORREF values are stored as BGR.
 const APPS_TAB: usize = 12;
 const SETTINGS_TAB: usize = 13;
 use theme::*;
 const LOOK: usize = 14;
-const NAV: [usize; 4] = [APPS_TAB, LOOK, SETTINGS_TAB, 514];
-const NAMES: [&str; 4] = ["应用管理", "Dock 外观", "系统设置", "组件管理"];
-const PAGE_TITLES: [&str; 4] = ["应用管理", "Dock 外观", "系统设置", "桌面组件"];
+pub(super) const HOVER_PAGE: usize = 516;
+pub(super) const PLACEMENT_PAGE: usize = 517;
+const NAV: [usize; 6] = [
+    APPS_TAB,
+    LOOK,
+    SETTINGS_TAB,
+    514,
+    HOVER_PAGE,
+    PLACEMENT_PAGE,
+];
+const NAMES: [&str; 6] = [
+    "应用管理",
+    "Dock 外观",
+    "系统设置",
+    "组件管理",
+    "悬停效果",
+    "位置与对齐",
+];
+const PAGE_TITLES: [&str; 6] = [
+    "应用管理",
+    "Dock 外观",
+    "系统设置",
+    "桌面组件",
+    "悬停效果",
+    "位置与对齐",
+];
 const MODES_TEXT: [&str; 3] = ["跟随系统", "浅色", "深色"];
-pub(super) const TITLE_HEIGHT: i32 = 36;
+/// The window no longer has a separate title bar. All page coordinates are
+/// already relative to the top of the client area.
+pub(super) const TITLE_HEIGHT: i32 = 0;
+const NAV_Y: [i32; 6] = [104, 148, 396, 312, 192, 236];
 const MINIMIZE: usize = 20;
 const MAXIMIZE: usize = 21;
 const CLOSE: usize = 22;
 const CONFIG: usize = 23;
+pub(super) const HOVER_PRESET: usize = 1500;
+pub(super) const HOVER_GROW_MINUS: usize = 1505;
+pub(super) const HOVER_GROW_PLUS: usize = 1506;
+pub(super) const HOVER_LIFT_MINUS: usize = 1507;
+pub(super) const HOVER_LIFT_PLUS: usize = 1508;
+pub(super) const HOVER_TOOLTIP: usize = 1509;
+pub(super) const PLACE_CELL: usize = 1520;
+pub(super) const PLACE_FREE: usize = 1529;
+pub(super) const PLACE_SNAP: usize = 1530;
+pub(super) const PLACE_EDGE_MINUS: usize = 1531;
+pub(super) const PLACE_EDGE_PLUS: usize = 1532;
+pub(super) const PLACE_MONITOR: usize = 1533;
+pub(super) const PLACE_RESET: usize = 1534;
 const THEME_TOP: i32 = 184;
 const THEME_ROW: i32 = 56;
 const THEME_CARD: i32 = 50;
@@ -48,6 +87,9 @@ static THEME_HOT:Cell<Option<usize>>=const{Cell::new(None)};
 static THEME_DEL_HOT:Cell<Option<usize>>=const{Cell::new(None)};
 static THEME_SCROLL_HOT:Cell<bool>=const{Cell::new(false)};
 static THEME_DRAG:Cell<Option<i32>>=const{Cell::new(None)};
+static HOVER_CFG:RefCell<HoverConfig>=RefCell::new(HoverConfig::default());
+static TOOLTIP_CFG:RefCell<TooltipConfig>=RefCell::new(TooltipConfig::default());
+static PLACE_CFG:RefCell<DockPlacement>=RefCell::new(DockPlacement::default());
 }
 struct ThemeArea {
     left: i32,
@@ -186,40 +228,16 @@ unsafe fn hit_test(h: HWND, l: LPARAM, dpi: u32) -> LRESULT {
             return LRESULT(hit as isize);
         }
     }
-    if y < scale(TITLE_HEIGHT, dpi) && x < width - scale(132, dpi) {
+    // Integrated caption area: the top band (brand + page heading) is the
+    // drag handle. Window buttons are real child HWNDs and keep their own
+    // hit-testing, so exclude their rectangle explicitly as well.
+    let caption_h = scale(64, dpi);
+    let controls_left = width - scale(46 * 3, dpi);
+    if y < caption_h && !(x >= controls_left && y < scale(40, dpi)) {
         LRESULT(HTCAPTION as isize)
     } else {
         LRESULT(HTCLIENT as isize)
     }
-}
-unsafe fn draw_title(dc: HDC, r: RECT, dpi: u32) {
-    let p = colors();
-    let px = |v| scale(v, dpi);
-    let bar = RECT {
-        bottom: px(TITLE_HEIGHT),
-        ..r
-    };
-    fill(dc, bar, p.bg);
-    label(
-        dc,
-        RECT {
-            left: px(20),
-            right: r.right - px(140),
-            ..bar
-        },
-        "Ymin Engine   ·   设置",
-        px(SMALL),
-        p.muted,
-        false,
-    );
-    fill(
-        dc,
-        RECT {
-            top: bar.bottom - 1,
-            ..bar
-        },
-        p.line,
-    );
 }
 thread_local! {
 static PAGE:Cell<usize>=const{Cell::new(0)};
@@ -258,6 +276,75 @@ unsafe fn transition(h: HWND, id: usize, kind: u8, enabled: bool, duration: f32)
         t.sample(duration)
     })
 }
+fn dock_option(id: usize) -> Option<(String, bool)> {
+    if (HOVER_PRESET..HOVER_PRESET + 5).contains(&id) {
+        let i = id - HOVER_PRESET;
+        let names = ["无动画", "仅放大", "轻微浮动", "增强浮动", "自定义"];
+        let presets = [
+            HoverPreset::Off,
+            HoverPreset::GrowOnly,
+            HoverPreset::Light,
+            HoverPreset::Strong,
+            HoverPreset::Custom,
+        ];
+        let current = HOVER_CFG.with_borrow(|h| h.preset);
+        return Some((names[i].into(), current == presets[i]));
+    }
+    if (PLACE_CELL..PLACE_CELL + 9).contains(&id) {
+        let i = id - PLACE_CELL;
+        let names = [
+            "左上",
+            "顶部居中",
+            "右上",
+            "左侧居中",
+            "屏幕中心",
+            "右侧居中",
+            "左下",
+            "底部居中",
+            "右下",
+        ];
+        let h = match i % 3 {
+            0 => HorizontalAnchor::Left,
+            1 => HorizontalAnchor::Center,
+            _ => HorizontalAnchor::Right,
+        };
+        let v = match i / 3 {
+            0 => VerticalAnchor::Top,
+            1 => VerticalAnchor::Center,
+            _ => VerticalAnchor::Bottom,
+        };
+        let active = PLACE_CFG.with_borrow(|p| p.horizontal == h && p.vertical == v);
+        return Some((names[i].into(), active));
+    }
+    match id {
+        HOVER_GROW_MINUS | HOVER_LIFT_MINUS | PLACE_EDGE_MINUS => Some(("−".into(), false)),
+        HOVER_GROW_PLUS | HOVER_LIFT_PLUS | PLACE_EDGE_PLUS => Some(("+".into(), false)),
+        HOVER_TOOLTIP => {
+            let on = TOOLTIP_CFG.with_borrow(|t| t.enabled);
+            Some((
+                format!("应用名称提示：{}", if on { "开" } else { "关" }),
+                on,
+            ))
+        }
+        PLACE_FREE => {
+            let active = PLACE_CFG.with_borrow(|p| {
+                p.horizontal == HorizontalAnchor::Free && p.vertical == VerticalAnchor::Free
+            });
+            Some(("自由定位".into(), active))
+        }
+        PLACE_SNAP => {
+            let on = PLACE_CFG.with_borrow(|p| p.snap);
+            Some((format!("智能吸附：{}", if on { "开" } else { "关" }), on))
+        }
+        PLACE_MONITOR => {
+            let monitor = PLACE_CFG.with_borrow(|p| p.monitor.clone());
+            let short = monitor.rsplit('\\').next().unwrap_or("自动");
+            Some((format!("目标显示器：{short}"), false))
+        }
+        PLACE_RESET => Some(("恢复底部居中".into(), false)),
+        _ => None,
+    }
+}
 fn controls() -> Vec<(usize, &'static str, usize)> {
     let mut v = vec![
         (MENU_ADD, "＋ 添加", 0),
@@ -278,17 +365,56 @@ fn controls() -> Vec<(usize, &'static str, usize)> {
         (GAP, "图标间距", 1),
         (PAD, "底座内边距", 1),
         (SAVE, "另存为自定义主题", 1),
-        (MINIMIZE, "最小化", 4),
-        (MAXIMIZE, "最大化或还原", 4),
-        (CLOSE, "关闭", 4),
+        (MINIMIZE, "最小化", 99),
+        (MAXIMIZE, "最大化或还原", 99),
+        (CLOSE, "关闭", 99),
         (CONFIG, "更改配置目录", 2),
     ]);
     for i in 0..NAV.len() {
-        v.push((NAV[i], NAMES[i], 4));
+        v.push((NAV[i], NAMES[i], 99));
     }
     for i in 0..3 {
         v.push((MODE + i, MODES_TEXT[i], 2));
     }
+    for i in 0..5 {
+        v.push((
+            HOVER_PRESET + i,
+            ["无动画", "仅放大", "轻微浮动", "增强浮动", "自定义"][i],
+            4,
+        ));
+    }
+    v.extend([
+        (HOVER_GROW_MINUS, "减小放大", 4),
+        (HOVER_GROW_PLUS, "增大放大", 4),
+        (HOVER_LIFT_MINUS, "减小抬升", 4),
+        (HOVER_LIFT_PLUS, "增大抬升", 4),
+        (HOVER_TOOLTIP, "应用名称提示", 4),
+    ]);
+    for i in 0..9 {
+        v.push((
+            PLACE_CELL + i,
+            [
+                "左上",
+                "顶部居中",
+                "右上",
+                "左侧居中",
+                "屏幕中心",
+                "右侧居中",
+                "左下",
+                "底部居中",
+                "右下",
+            ][i],
+            5,
+        ));
+    }
+    v.extend([
+        (PLACE_FREE, "自由定位", 5),
+        (PLACE_SNAP, "智能吸附", 5),
+        (PLACE_EDGE_MINUS, "减小边缘距离", 5),
+        (PLACE_EDGE_PLUS, "增大边缘距离", 5),
+        (PLACE_MONITOR, "目标显示器", 5),
+        (PLACE_RESET, "恢复底部居中", 5),
+    ]);
     v
 }
 unsafe fn apply_palette() {
@@ -332,7 +458,7 @@ unsafe fn update_page(h: HWND) {
     DragAcceptFiles(h, page == 0);
     for (id, _, section) in controls().into_iter().chain([(LIST as usize, "", 0)]) {
         if let Ok(c) = GetDlgItem(Some(h), id as i32) {
-            let visible = (section == 4 || page == section)
+            let visible = (section == 99 || page == section)
                 && (id != LIST as usize || ROWS.with_borrow(|r| !r.is_empty()));
             let _ = ShowWindow(c, if visible { SW_SHOW } else { SW_HIDE });
         }
@@ -353,6 +479,9 @@ pub(super) unsafe fn set_preferences(prefs: &Preferences) {
     apply_palette();
     HIDE_ICONS.set(prefs.hide_icons_on_start);
     SAVE_ERROR.set(false);
+    HOVER_CFG.replace(prefs.hover.clone());
+    TOOLTIP_CFG.replace(prefs.tooltip.clone());
+    PLACE_CFG.replace(prefs.placement.clone().unwrap_or_default());
     repaint();
 }
 
@@ -467,22 +596,10 @@ unsafe fn layout(h: HWND) {
         }
     };
     for (i, id) in [CLOSE, MAXIMIZE, MINIMIZE].iter().enumerate() {
-        place(
-            *id,
-            r.right - px((i as i32 + 1) * 44),
-            -px(TITLE_HEIGHT),
-            px(44),
-            px(TITLE_HEIGHT),
-        );
+        place(*id, r.right - px((i as i32 + 1) * 46), 0, px(46), px(38));
     }
     for (i, id) in NAV.iter().enumerate() {
-        place(
-            *id,
-            px(12),
-            px([85, 129, 291, 210][i]),
-            px(SIDEBAR - 24),
-            px(40),
-        );
+        place(*id, px(12), px(NAV_Y[i]), px(SIDEBAR - 24), px(40));
     }
     place(
         LIST as usize,
@@ -491,7 +608,13 @@ unsafe fn layout(h: HWND) {
         width - px(12),
         r.bottom - px(200 + TITLE_HEIGHT),
     );
-    place(MENU_ADD, left + width - px(88), px(28), px(88), px(36));
+    place(
+        MENU_ADD,
+        r.right - px(150 + 12 + 88),
+        px(14),
+        px(88),
+        px(32),
+    );
     for (i, id) in [TOGGLE_STARTUP, TOGGLE_HIDE_ON_START, MENU_LOCK]
         .iter()
         .enumerate()
@@ -532,6 +655,59 @@ unsafe fn layout(h: HWND) {
         px(556) + theme_extra,
         px(144),
         px(36),
+    );
+    let five = ((width - 4 * px(SPACE)) / 5).max(1);
+    for i in 0..5 {
+        place(
+            HOVER_PRESET + i,
+            left + i as i32 * (five + px(SPACE)),
+            px(100),
+            five,
+            px(38),
+        );
+    }
+    place(HOVER_GROW_MINUS, left + px(194), px(168), px(32), px(32));
+    place(HOVER_GROW_PLUS, left + px(234), px(168), px(32), px(32));
+    place(HOVER_LIFT_MINUS, left + px(194), px(214), px(32), px(32));
+    place(HOVER_LIFT_PLUS, left + px(234), px(214), px(32), px(32));
+    place(HOVER_TOOLTIP, left, px(264), width, px(40));
+    let cell_w = (width - 2 * px(6)) / 3;
+    for i in 0..9 {
+        let col = i as i32 % 3;
+        let row = i as i32 / 3;
+        place(
+            PLACE_CELL + i,
+            left + col * (cell_w + px(6)),
+            px(96 + row * 48),
+            cell_w,
+            px(42),
+        );
+    }
+    let gy = 96 + 3 * 48;
+    let half_w = (width - px(8)) / 2;
+    place(PLACE_FREE, left, px(gy + 12), half_w, px(36));
+    place(
+        PLACE_RESET,
+        left + half_w + px(8),
+        px(gy + 12),
+        half_w,
+        px(36),
+    );
+    place(PLACE_MONITOR, left, px(gy + 58), width, px(36));
+    place(PLACE_SNAP, left, px(gy + 104), width, px(36));
+    place(
+        PLACE_EDGE_MINUS,
+        left + px(194),
+        px(gy + 160),
+        px(32),
+        px(32),
+    );
+    place(
+        PLACE_EDGE_PLUS,
+        left + px(234),
+        px(gy + 160),
+        px(32),
+        px(32),
     );
     SendMessageW(
         list(h),
@@ -668,7 +844,23 @@ unsafe fn open_window(items: Vec<DockItem>) -> windows::core::Result<()> {
     let _ = SetForegroundWindow(h);
     Ok(())
 }
-pub(super) unsafe fn label(dc: HDC, mut r: RECT, s: &str, size: i32, color: u32, center: bool) {
+pub(super) unsafe fn label(dc: HDC, r: RECT, s: &str, size: i32, color: u32, center: bool) {
+    let weight = if size >= scale(20, ui_dpi(window())) {
+        700
+    } else {
+        400
+    };
+    label_weight(dc, r, s, size, color, center, weight);
+}
+pub(super) unsafe fn label_weight(
+    dc: HDC,
+    mut r: RECT,
+    s: &str,
+    size: i32,
+    color: u32,
+    center: bool,
+    weight: i32,
+) {
     if s.is_empty() {
         return;
     }
@@ -677,11 +869,7 @@ pub(super) unsafe fn label(dc: HDC, mut r: RECT, s: &str, size: i32, color: u32,
         0,
         0,
         0,
-        if size >= scale(20, ui_dpi(window())) {
-            700
-        } else {
-            400
-        },
+        weight,
         0,
         0,
         0,
@@ -1310,7 +1498,7 @@ unsafe fn draw_button(d: &DRAWITEMSTRUCT, dpi: u32) {
         } else if hot || down {
             p.hover
         } else {
-            p.bg
+            p.panel
         };
         fill(dc, r, bg);
         let glyph = match id {
@@ -1325,6 +1513,26 @@ unsafe fn draw_button(d: &DRAWITEMSTRUCT, dpi: u32) {
             glyph,
             px(12),
             if hot && id == CLOSE { p.on } else { p.text },
+            true,
+        );
+        return;
+    }
+    if let Some((text, active)) = dock_option(id) {
+        let bg = if active {
+            p.accent
+        } else if hot || down {
+            p.hover
+        } else {
+            p.bg
+        };
+        fill(dc, r, p.panel);
+        rounded_fill(dc, r, bg, px(9));
+        label(
+            dc,
+            r,
+            &text,
+            px(BODY),
+            if active { p.on } else { p.text },
             true,
         );
         return;
@@ -1409,7 +1617,9 @@ unsafe fn draw_button(d: &DRAWITEMSTRUCT, dpi: u32) {
         label(
             dc,
             RECT { right: px(44), ..r },
-            ["\u{e71d}", "\u{e790}", "\u{e713}", "\u{e80a}"][i],
+            [
+                "\u{e71d}", "\u{e790}", "\u{e713}", "\u{e80a}", "\u{e713}", "\u{e790}",
+            ][i],
             px(HEADING),
             ink,
             true,
@@ -1877,6 +2087,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 x: px(720),
                 y: px(660),
             };
+            let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            let mut mon = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut mon).as_bool() {
+                info.ptMaxPosition = POINT {
+                    x: mon.rcWork.left - mon.rcMonitor.left,
+                    y: mon.rcWork.top - mon.rcMonitor.top,
+                };
+                info.ptMaxSize = POINT {
+                    x: mon.rcWork.right - mon.rcWork.left,
+                    y: mon.rcWork.bottom - mon.rcWork.top,
+                };
+            }
         }
         WM_DPICHANGED => {
             let r = &*(l.0 as *const RECT);
@@ -1947,9 +2172,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let bitmap = CreateCompatibleBitmap(target, width, height);
             let old = SelectObject(memdc, bitmap.into());
             let dc = memdc;
-            draw_title(dc, r, dpi);
-            let _ = SetViewportOrgEx(dc, 0, px(TITLE_HEIGHT), None);
-            r.bottom -= px(TITLE_HEIGHT);
             let p = colors();
             let page = PAGE.get();
             let left = px(CONTENT_LEFT);
@@ -1963,19 +2185,61 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 },
                 p.bg,
             );
-            label(
+            let brand = HICON(GetClassLongPtrW(h, GCLP_HICON) as _);
+            let _ = DrawIconEx(
+                dc,
+                px(20),
+                px(22),
+                brand,
+                px(28),
+                px(28),
+                0,
+                None,
+                DI_NORMAL,
+            );
+            label_weight(
                 dc,
                 RECT {
-                    left: px(54),
-                    right: px(SIDEBAR),
-                    top: px(24),
-                    bottom: px(60),
+                    left: px(58),
+                    right: px(SIDEBAR - 8),
+                    top: px(17),
+                    bottom: px(55),
                 },
                 "Ymin Engine",
                 px(BRAND),
                 p.text,
                 false,
+                600,
             );
+            label(
+                dc,
+                RECT {
+                    left,
+                    right: r.right - px(150),
+                    top: px(14),
+                    bottom: px(48),
+                },
+                PAGE_TITLES[page],
+                px(TITLE),
+                p.text,
+                false,
+            );
+            let count = ROWS.with_borrow(Vec::len);
+            for (y, name) in [(84, "Dock"), (290, "桌面组件"), (374, "通用")] {
+                label(
+                    dc,
+                    RECT {
+                        left: px(20),
+                        top: px(y),
+                        right: px(SIDEBAR),
+                        bottom: px(y + 22),
+                    },
+                    name,
+                    px(SMALL),
+                    p.muted,
+                    false,
+                );
+            }
             let line = |y, height, text: &str, size, color| {
                 label(
                     dc,
@@ -1991,47 +2255,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     false,
                 )
             };
-            let brand = HICON(GetClassLongPtrW(h, GCLP_HICON) as _);
-            let _ = DrawIconEx(
-                dc,
-                px(20),
-                px(30),
-                brand,
-                px(24),
-                px(24),
-                0,
-                None,
-                DI_NORMAL,
-            );
-            line(20, 36, PAGE_TITLES[page], TITLE, p.text);
-            let count = ROWS.with_borrow(Vec::len);
-            for (y, name) in [(60, "Dock"), (185, "桌面组件"), (266, "通用")] {
-                label(
-                    dc,
-                    RECT {
-                        left: px(20),
-                        top: px(y),
-                        right: px(SIDEBAR),
-                        bottom: px(y + 22),
-                    },
-                    name,
-                    px(SMALL),
-                    p.muted,
-                    false,
-                );
-            }
             let help = format!("共 {count} 个应用  ·  在 Dock 上拖动图标调整顺序");
-            line(
-                56,
-                24,
+            label(
+                dc,
+                RECT {
+                    left,
+                    right: r.right - px(150),
+                    top: px(49),
+                    bottom: px(73),
+                },
                 [
                     help.as_str(),
                     "选择材质并实时调整桌面上的 Dock",
                     "管理界面主题、启动方式和桌面行为",
                     "管理桌面上的小组件与外观",
+                    "调整 Dock 图标的悬停放大、抬升和名称提示",
+                    "选择 Dock 的停靠位置并设置边缘与吸附",
                 ][page],
-                SMALL,
+                px(SMALL),
                 p.muted,
+                false,
             );
             match page {
                 3 => widgets::paint(dc, dpi, left, right),
@@ -2212,6 +2455,113 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                             );
                         }
                     }
+                }
+                4 => {
+                    let hover = HOVER_CFG.with_borrow(|h| h.clone());
+                    let tip_on = TOOLTIP_CFG.with_borrow(|t| t.enabled);
+                    line(164, 34, "放大幅度", BODY, p.text);
+                    label(
+                        dc,
+                        RECT {
+                            left: left + px(278),
+                            top: px(164),
+                            right,
+                            bottom: px(198),
+                        },
+                        &format!("{:.0} %", hover.grow * 100.0),
+                        px(BODY),
+                        p.text,
+                        false,
+                    );
+                    line(210, 34, "抬升距离", BODY, p.text);
+                    label(
+                        dc,
+                        RECT {
+                            left: left + px(278),
+                            top: px(210),
+                            right,
+                            bottom: px(244),
+                        },
+                        &format!("{:.0} DIP", hover.lift),
+                        px(BODY),
+                        p.text,
+                        false,
+                    );
+                    line(
+                        322,
+                        26,
+                        "切换预设会重置数值；「自定义」时用 − / + 精调。",
+                        SMALL,
+                        p.muted,
+                    );
+                    line(
+                        354,
+                        26,
+                        &format!(
+                            "进入 {} ms  ·  退出 {} ms  ·  名称提示：{}",
+                            hover.enter_ms,
+                            hover.exit_ms,
+                            if tip_on { "开" } else { "关" }
+                        ),
+                        SMALL,
+                        p.muted,
+                    );
+                    line(
+                        386,
+                        26,
+                        "放大与抬升会按图标间距限制，避免相邻图标重叠。",
+                        SMALL,
+                        p.muted,
+                    );
+                }
+                5 => {
+                    let pl = PLACE_CFG.with_borrow(|p| p.clone());
+                    line(400, 34, "屏幕边缘距离", BODY, p.text);
+                    label(
+                        dc,
+                        RECT {
+                            left: left + px(278),
+                            top: px(400),
+                            right,
+                            bottom: px(434),
+                        },
+                        &format!("{} DIP", pl.edge_margin),
+                        px(BODY),
+                        p.text,
+                        false,
+                    );
+                    line(
+                        440,
+                        26,
+                        "拖动 Dock 时会吸附到屏幕中心或边缘；按 Alt 临时禁用吸附。",
+                        SMALL,
+                        p.muted,
+                    );
+                    line(
+                        470,
+                        26,
+                        "边缘距离用于位置预设；所有定位始终保留 4 DIP 安全边距。",
+                        SMALL,
+                        p.muted,
+                    );
+                    let snap = if pl.snap {
+                        "智能吸附已启用"
+                    } else {
+                        "智能吸附已关闭"
+                    };
+                    let mon = pl
+                        .monitor
+                        .rsplit('\\')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("自动");
+                    line(
+                        500,
+                        26,
+                        &format!("{snap}  ·  目标显示器：{mon}  ·  位置锁定由下方操作管理"),
+                        SMALL,
+                        p.muted,
+                    );
                 }
                 _ => {
                     line(88, 24, "界面主题", BODY, p.text);

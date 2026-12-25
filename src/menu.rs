@@ -23,6 +23,7 @@ pub(super) unsafe fn icons(menu: HMENU, dpi: u32, locked: bool) -> Vec<HBITMAP> 
             MENU_LOCK => "\u{e72e}",
             MENU_DESKTOP_ICONS => "\u{e7f4}",
             MENU_EXIT => "\u{e8bb}",
+            _ if (1600..=1607).contains(&(id as usize)) => continue,
             _ if !GetSubMenu(menu, i).is_invalid() => "\u{e790}",
             _ if id == u32::MAX => continue,
             _ => "\u{e74d}",

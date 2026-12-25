@@ -23,6 +23,10 @@ struct Appearance {
     menu: MenuTheme,
     #[serde(default)]
     widget: usize,
+    #[serde(default)]
+    hover: HoverConfig,
+    #[serde(default)]
+    tooltip: TooltipConfig,
 }
 #[derive(Serialize, Deserialize, Default)]
 enum MenuTheme {
@@ -36,6 +40,8 @@ struct Dock {
     locked: bool,
     enabled: bool,
     hidden: bool,
+    #[serde(default)]
+    placement: Option<DockPlacement>,
 }
 pub(super) fn load(dir: &Path) -> std::io::Result<(Vec<DockItem>, Preferences)> {
     let file = dir.join("engine.json");
@@ -58,6 +64,11 @@ pub(super) fn load(dir: &Path) -> std::io::Result<(Vec<DockItem>, Preferences)> 
         for style in &mut cfg.appearance.custom {
             theme::validate(style)
         }
+        cfg.appearance.hover.validate();
+        cfg.appearance.tooltip.validate();
+        if let Some(placement) = &mut cfg.dock.placement {
+            placement.validate();
+        }
         CUSTOMS.replace(cfg.appearance.custom);
         DOCK_STATE.set((cfg.dock.enabled, cfg.dock.hidden));
         widgets::load(cfg.widgets, cfg.appearance.widget);
@@ -69,6 +80,9 @@ pub(super) fn load(dir: &Path) -> std::io::Result<(Vec<DockItem>, Preferences)> 
                 position: cfg.dock.position,
                 hide_icons_on_start: cfg.engine.hide_icons_on_start,
                 style: cfg.appearance.dock,
+                hover: cfg.appearance.hover,
+                tooltip: cfg.appearance.tooltip,
+                placement: cfg.dock.placement,
             },
         ));
     }
@@ -118,6 +132,8 @@ fn write(dir: &Path, items: &[DockItem], p: &Preferences) -> std::io::Result<()>
             menu: MenuTheme::System,
             widget: widgets::default_theme(),
             custom: CUSTOMS.with_borrow(Clone::clone),
+            hover: p.hover.clone(),
+            tooltip: p.tooltip.clone(),
         },
         dock: Dock {
             items: items.to_vec(),
@@ -125,6 +141,7 @@ fn write(dir: &Path, items: &[DockItem], p: &Preferences) -> std::io::Result<()>
             locked: p.locked,
             enabled,
             hidden,
+            placement: p.placement.clone(),
         },
         widgets,
     };
