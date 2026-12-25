@@ -1,0 +1,12 @@
+# Build output
+/target/
+/.package-build/
+/dist/
+
+# Local user data / verification artifacts (not part of the source)
+/.ymin-dock/
+/.verify/
+/verify-shots/
+
+*.pdb
+*.log
